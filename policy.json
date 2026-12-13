@@ -1,5 +1,5 @@
 {
-  "version": "2026-12-14",
+  "version": "2026-12-14b",
   "tools": {
     "lookup_order": {
       "kind": "read"
@@ -56,5 +56,8 @@
     "bank",
     "reg_nr",
     "kontonummer"
-  ]
+  ],
+  "redaction": {
+    "free_text_names": true
+  }
 }

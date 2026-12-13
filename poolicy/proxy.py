@@ -151,7 +151,7 @@ class GuardrailProxy:
 
     def open_case(self, case_id: str, customer_id: str, order_ids: list[str],
                   scopes: dict[str, list[str]] | None = None) -> CaseContext:
-        vault = Vault(case_id)
+        vault = Vault(case_id, detect_names=self.policy.detect_names)
         for oid in order_ids:
             try:
                 o = self.orders.get(oid)

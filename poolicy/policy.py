@@ -20,6 +20,7 @@ class Policy:
     min_reason_length: int
     approval_ttl_hours: int
     forbidden_argument_keys: frozenset
+    detect_names: bool = True          # navne i fritekst (names.py); slå kun fra med god grund
 
 
 def load_policy(path: str | Path = DEFAULT_POLICY_PATH) -> Policy:
@@ -34,6 +35,7 @@ def load_policy(path: str | Path = DEFAULT_POLICY_PATH) -> Policy:
         min_reason_length=int(refund["min_reason_length"]),
         approval_ttl_hours=int(refund["approval_ttl_hours"]),
         forbidden_argument_keys=frozenset(k.lower() for k in raw["forbidden_argument_keys"]),
+        detect_names=bool(raw.get("redaction", {}).get("free_text_names", True)),
     )
 
 

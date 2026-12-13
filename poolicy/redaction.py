@@ -51,8 +51,9 @@ class UnknownTokenError(ValueError):
 class Vault:
     """Per-sag mapping mellem tokens og rigtige værdier. Lever kun i proxyen."""
 
-    def __init__(self, case_id: str):
+    def __init__(self, case_id: str, *, detect_names: bool = False):
         self.case_id = case_id
+        self.detect_names = detect_names
         self._by_token: dict[str, str] = {}
         self._by_value: dict[tuple[str, str], str] = {}
         self._counters: dict[str, int] = {}
@@ -88,6 +89,12 @@ class Vault:
         return obj
 
     def _redact_text(self, text: str) -> str:
+        # 0) Navne i fritekst, som ikke var kendt på forhånd (names.py). Registreres, så de
+        #    får samme token i resten af sagen og kan sættes ind igen ved udførelse.
+        if self.detect_names:
+            from .names import detect
+            for name in detect(text):
+                self.register(name, "NAME")
         # 1) Kendte værdier først, længste først, så "Anna Jensen" vinder over "Anna".
         for (kind, value), token in sorted(self._by_value.items(), key=lambda kv: -len(kv[0][1])):
             if len(value) < 4:

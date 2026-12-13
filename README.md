@@ -5,6 +5,7 @@ En deterministisk barriere mellem en AI-agent, følsomme data og produktionshand
 - **[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md):** agentens adfærdskodeks. Hver paragraf peger på den kode, der håndhæver den. Engelsk udgave: [CODE_OF_CONDUCT.en.md](CODE_OF_CONDUCT.en.md).
 - **[policy.json](policy.json):** grænserne som versioneret konfiguration.
 - **`poolicy/redaction.py`:** databarrieren. Modellen ser `[[CPR_1]]`, aldrig `010190-1234`.
+- **`poolicy/names.py`:** navnegenkendelse i fritekst på dansk og engelsk, uden ekstra pakker. Slås fra med `redaction.free_text_names` i `policy.json`.
 - **`poolicy/guardrail.py`:** reglerne som en ren funktion.
 - **`poolicy/proxy.py`:** den eneste vej til kildedata og betalings-API. Dry-run, idempotens og fail closed.
 - **`poolicy/approvals.py`:** godkendelseskø med genevaluering ved godkendelse.
@@ -149,7 +150,7 @@ python3 -m poolicy.admin --db ~/poolicy-data/poolicy.db open-case MAIL-1 --custo
 
 e-conomics offentlige demo-aftale (begge nøgler `demo`) kan bruges til at prøve læseværktøjerne uden en konto.
 
-**Kendte grænser:** Navne skrevet i fritekst bliver kun skjult, hvis de også står som afsender, modtager eller i en kendt kolonne. Gmail og Microsoft 365 kræver ofte en app-adgangskode eller OAuth til IMAP. PostgreSQL kræver pakken `psycopg`.
+**Kendte grænser:** Navne i fritekst findes af `poolicy/names.py` (fornavne, signalord som "hilsen" og typiske efternavne), men et sjældent fornavn alene slipper igennem. Gmail og Microsoft 365 kræver ofte en app-adgangskode eller OAuth til IMAP. PostgreSQL kræver pakken `psycopg`.
 
 ### Web-dashboard til godkendelser
 
