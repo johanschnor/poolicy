@@ -1,0 +1,21 @@
+{
+  "display_information": {
+    "name": "poolicy",
+    "description": "Godkend eller afvis handlinger, som AI-agenten har sendt i kø."
+  },
+  "features": {
+    "bot_user": { "display_name": "poolicy", "always_online": false }
+  },
+  "oauth_config": {
+    "scopes": { "bot": ["chat:write"] }
+  },
+  "settings": {
+    "interactivity": {
+      "is_enabled": true,
+      "request_url": "https://DIN-OFFENTLIGE-ADRESSE/slack/interactions"
+    },
+    "org_deploy_enabled": false,
+    "socket_mode_enabled": false,
+    "token_rotation_enabled": false
+  }
+}

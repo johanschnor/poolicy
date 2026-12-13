@@ -1,0 +1,40 @@
+{
+  "_kommentar": "Kopiér til <database>.config.json (fx ~/poolicy-data/poolicy.config.json). Hemmeligheder står aldrig her, kun navnene på de miljøvariabler, de læses fra. Slet de forbindelser, du ikke bruger, eller sæt \"enabled\": false.",
+
+  "shopify": {
+    "shop": "din-butik.myshopify.com",
+    "token_env": "SHOPIFY_ADMIN_TOKEN",
+    "currency": "DKK"
+  },
+
+  "mail": {
+    "host": "imap.gmail.com",
+    "port": 993,
+    "user_env": "IMAP_USER",
+    "password_env": "IMAP_PASSWORD",
+    "folders": ["INBOX"],
+    "drafts_folder": "[Gmail]/Drafts",
+    "max_messages": 50,
+    "body_chars": 4000
+  },
+
+  "sql": {
+    "dsn": "sqlite:///kunder.db",
+    "max_rows": 100,
+    "tables": {
+      "customers": {
+        "scope": {"column": "id", "key": "sql_customer"},
+        "columns": {"id": "plain", "name": "NAME", "email": "EMAIL", "phone": "PHONE", "city": "plain", "cpr": "deny"}
+      },
+      "products": {
+        "open": true,
+        "columns": {"sku": "plain", "title": "plain", "price_ore": "plain"}
+      }
+    }
+  },
+
+  "economic": {
+    "app_secret_env": "ECONOMIC_APP_SECRET",
+    "grant_env": "ECONOMIC_GRANT_TOKEN"
+  }
+}

@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Lokale data: databaser, audit-logs og rigtig opsætning hører ikke hjemme i git
+*.db
+*.db-wal
+*.db-shm
+*.audit.jsonl
+*.config.json
+!poolicy.config.example.json
+.env
+.env.*
+
+# Resultater fra red-team-kørsler (genereres lokalt)
+redteam-results/
+
+# macOS
+.DS_Store

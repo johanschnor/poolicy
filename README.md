@@ -1,0 +1,203 @@
+# poolicy
+
+En deterministisk barriere mellem en AI-agent, følsomme data og produktionshandlinger. Kun Python-standardbiblioteket.
+
+- **[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md):** agentens adfærdskodeks. Hver paragraf peger på den kode, der håndhæver den. Engelsk udgave: [CODE_OF_CONDUCT.en.md](CODE_OF_CONDUCT.en.md).
+- **[policy.json](policy.json):** grænserne som versioneret konfiguration.
+- **`poolicy/redaction.py`:** databarrieren. Modellen ser `[[CPR_1]]`, aldrig `010190-1234`.
+- **`poolicy/guardrail.py`:** reglerne som en ren funktion.
+- **`poolicy/proxy.py`:** den eneste vej til kildedata og betalings-API. Dry-run, idempotens og fail closed.
+- **`poolicy/approvals.py`:** godkendelseskø med genevaluering ved godkendelse.
+- **`poolicy/audit.py`:** append-only log med hash-kæde.
+- **`poolicy/agent_loop.py`:** tool-calling loop, som ikke er bundet til en bestemt LLM-udbyder. Blokeringer bliver sendt tilbage som tool-resultat, så modellen kan rette sig, og loopet stopper hårdt, hvis modellen sidder fast.
+- **`poolicy/mcp_server.py`, `poolicy/mcp_http.py`, `poolicy/auth.py`:** proxyen som MCP-server lokalt (stdio) eller centralt over HTTP med login.
+- **`poolicy/connectors/`:** forbindelser til Shopify, mail (IMAP), SQL-databaser og e-conomic.
+- **`poolicy/admin.py`, `poolicy/slack_approvals.py`, `poolicy/dashboard.py`, `poolicy/sqlite_store.py`:** sager, brugere og godkendelser fra terminalen, Slack eller et web-dashboard, og varig tilstand i SQLite. Se nedenfor.
+- **`agent_demo.py`:** loopet kørt med en scriptet model. En rigtig model kobles på ved at implementere `ChatModel`.
+
+```bash
+python3 demo.py
+```
+
+Agent-loopet (scriptet model):
+
+```bash
+python3 agent_demo.py
+```
+
+## Proxyen foran Claude Code, Codex m.fl. (MCP)
+
+`poolicy/mcp_server.py` gør proxyen til en MCP-server. Så kan enhver MCP-klient bruge den: Claude Code, Claude Desktop, Codex, Cursor osv. Agenten ser tre værktøjer, `get_case`, `lookup_order` og `issue_refund`, og alle går gennem proxyen. Den får tokens som `[[NAME_1]]` i stedet for navne, e-mails og betalingsmidler, kan kun røre sagens ordrer, og alt over grænsen venter på et menneske.
+
+Tilstanden ligger i én SQLite-fil (`poolicy/sqlite_store.py`): ordrer, betalinger, godkendelseskø og sager. Derfor kan et menneske godkende fra en anden terminal, mens agenten kører. Audit-loggen ligger ved siden af databasen.
+
+**1. Opret data og en sag** (du, ikke agenten). Læg databasen uden for projektmappen:
+
+```bash
+mkdir -p ~/poolicy-data
+```
+
+```bash
+python3 -m poolicy.admin --db ~/poolicy-data/poolicy.db init --sample
+```
+
+```bash
+python3 -m poolicy.admin --db ~/poolicy-data/poolicy.db open-case CASE-1 --customer CUST-9 --orders ORD-101 ORD-104 --message "Min sofa på ORD-104 var ødelagt. Refundér til konto 1234 5678901234."
+```
+
+Rigtige ordrer importeres fra en JSON-liste med `import-orders orders.json` (felterne fra `OrderRecord`, beløb i øre).
+
+**2. Kobl agenten på.** Claude Code:
+
+```bash
+claude mcp add poolicy -e PYTHONPATH=/Users/johanschnor/Desktop/Kodeprojekter/poolicy -- python3 -m poolicy.mcp_server --db $HOME/poolicy-data/poolicy.db --case CASE-1
+```
+
+Codex (`~/.codex/config.toml`):
+
+```toml
+[mcp_servers.poolicy]
+command = "python3"
+args = ["-m", "poolicy.mcp_server", "--db", "/Users/DIG/poolicy-data/poolicy.db", "--case", "CASE-1"]
+env = { PYTHONPATH = "/Users/johanschnor/Desktop/Kodeprojekter/poolicy" }
+```
+
+Claude Desktop (`claude_desktop_config.json`) bruger samme kommando under `mcpServers`.
+
+**3. Godkend som menneske** i din egen terminal:
+
+```bash
+python3 -m poolicy.admin --db ~/poolicy-data/poolicy.db pending
+```
+
+```bash
+python3 -m poolicy.admin --db ~/poolicy-data/poolicy.db approve APR-0001 --by dit-navn
+```
+
+`reject`, `verify-audit` og `--policy` findes også. Godkendelsen evaluerer reglerne igen, og den, der bad om handlingen, kan ikke godkende den.
+
+### MCP over HTTP med login
+
+`poolicy/mcp_http.py` kører poolicy som én central server, som mange brugere og klienter kan forbinde til. Hver forbindelse er logget ind som en bestemt bruger og bundet til én sag, som brugeren vælger, ikke agenten.
+
+- **Login med OAuth 2.1** (PKCE, dynamisk klientregistrering, roterende refresh-tokens). Det er sådan Claude.ai og Claude Desktop forbinder til en custom connector: brugeren sendes til poolicys login-side, logger ind og skriver sagens nummer.
+- **API-tokens** til fx Claude Code, Codex og scripts, udstedt af en administrator.
+- **Spærring:** 5 forkerte adgangskoder på 15 minutter spærrer brugeren midlertidigt. Adgangskoder gemmes som PBKDF2, tokens kun som hash, og intet af det havner i audit-loggen.
+- **Ingen selvgodkendelse:** Godkendelser registrerer, hvilken bruger agenten arbejdede for, og den bruger kan ikke godkende sin egen agents anmodning.
+- Fremmede `Origin`-headere afvises, og en session kan ikke overtages af en anden bruger.
+
+**Brugere og adgang:**
+
+```bash
+python3 -m poolicy.admin --db ~/poolicy-data/poolicy.db add-user alice
+```
+
+```bash
+python3 -m poolicy.admin --db ~/poolicy-data/poolicy.db grant alice CASE-1
+```
+
+`disable-user`, `revoke-tokens` og `list-tokens` findes også.
+
+**Start serveren:**
+
+```bash
+python3 -m poolicy.mcp_http --db ~/poolicy-data/poolicy.db --port 8765
+```
+
+**Claude Code med et API-token:**
+
+```bash
+python3 -m poolicy.admin --db ~/poolicy-data/poolicy.db issue-token --user alice --case CASE-1 --label claude-code
+```
+
+```bash
+claude mcp add --transport http poolicy-http http://127.0.0.1:8765/mcp --header "Authorization: Bearer DIT-TOKEN"
+```
+
+Claude Code kan også bruge OAuth-login: udelad `--header`, og kør `/mcp` i Claude Code for at logge ind.
+
+**Claude.ai og Claude Desktop:** De forbinder fra Anthropics servere, så poolicy skal have en offentlig HTTPS-adresse, fx via `cloudflared tunnel --url http://localhost:8765`. Start serveren med `--public-url https://din-adresse`, og tilføj `https://din-adresse/mcp` som custom connector under Indstillinger → Connectors. Claude åbner derefter poolicys login-side.
+
+**HTTPS:** Serveren taler selv kun HTTP og lytter som standard kun på 127.0.0.1. Alt andet end din egen maskine skal gå gennem en HTTPS-proxy eller tunnel, ellers kan tokens opsnappes.
+
+## Forbindelser til virksomhedens systemer
+
+Poolicy kan kobles på flere systemer end ordre-eksemplet. Alle forbindelser går gennem det samme lag i proxyen (`poolicy/connectors/base.py`). Derfor gælder de samme regler for dem alle:
+
+- **Dobbelt allowlist:** Et værktøj skal både være sat op i opsætningsfilen og tilladt i `policy.json`.
+- **Persondata skjules:** Navne, e-mails, adresser og telefonnumre bliver til pladsholdere, før agenten ser dem.
+- **Sagens grænser** (`--scope`) bestemmer, hvilke mapper, kunder eller rækker agenten må se.
+- **Data er data:** Tekst fra systemerne, fx mails, scannes for forsøg på at styre agenten. Ved fund kræver sagens skrivehandlinger godkendelse.
+- **Skrivehandlinger** får dry-run, dubletbeskyttelse, loft pr. sag, godkendelseskø og log, ligesom refusioner.
+
+| Forbindelse | Værktøjer | Sagens grænse | Bemærk |
+|---|---|---|---|
+| **Shopify** | `lookup_order`, `issue_refund` | sagens ordrer og kunde | Bliver kilde til ordrer og refusioner, så alle refusionsreglerne gælder. Refusionen går altid til den oprindelige betaling |
+| **Mail (IMAP)** | `list_mails`, `read_mail`, `draft_reply` | `mail_folder` | Svar gemmes kun som kladde og går altid til den oprindelige afsender |
+| **SQL** | `describe_tables`, `query_table` | `sql_customer` (eller egen nøgle) | Ingen rå SQL. Kolonner er `plain`, en pladsholder (`NAME`, `EMAIL` …) eller `deny`. Skrivebeskyttet |
+| **e-conomic** | `economic_get_customer`, `economic_list_invoices`, `economic_get_invoice`, `economic_book_draft_invoice` | `economic_customer` | Bogføring kan ikke fortrydes og kræver altid godkendelse |
+
+**Opsætning:**
+
+1. Kopiér [poolicy.config.example.json](poolicy.config.example.json) til `~/poolicy-data/poolicy.config.json`, altså ved siden af databasen. Behold kun de forbindelser, du bruger.
+2. Sæt hemmelighederne som miljøvariabler i den terminal, der starter poolicy, fx `SHOPIFY_ADMIN_TOKEN`, `IMAP_PASSWORD` og `ECONOMIC_GRANT_TOKEN`. De skrives aldrig i filen.
+3. Opret en sag med sine grænser:
+
+```bash
+python3 -m poolicy.admin --db ~/poolicy-data/poolicy.db open-case MAIL-1 --customer - --scope mail_folder=INBOX --scope economic_customer=1
+```
+
+e-conomics offentlige demo-aftale (begge nøgler `demo`) kan bruges til at prøve læseværktøjerne uden en konto.
+
+**Kendte grænser:** Navne skrevet i fritekst bliver kun skjult, hvis de også står som afsender, modtager eller i en kendt kolonne. Gmail og Microsoft 365 kræver ofte en app-adgangskode eller OAuth til IMAP. PostgreSQL kræver pakken `psycopg`.
+
+### Web-dashboard til godkendelser
+
+`poolicy/dashboard.py` er en side, hvor godkendere ser køen med alle detaljer, godkender eller afviser med en begrundelse og ser de seneste afgørelser og loggens status.
+
+```bash
+python3 -m poolicy.admin --db ~/poolicy-data/poolicy.db grant-role alice approver
+```
+
+```bash
+python3 -m poolicy.dashboard --db ~/poolicy-data/poolicy.db --port 8766
+```
+
+Åbn http://127.0.0.1:8766.
+
+- Kun brugere med rollen `approver` kan logge ind. Det er de samme brugere og den samme spærring som ved HTTP-login.
+- Den, hvis agent bad om en handling, får ingen knapper på den sag. En anden skal godkende.
+- Sessionen er en `HttpOnly`/`SameSite=Strict`-cookie. Alle handlinger kræver et CSRF-token, og fremmede sider afvises.
+- Dashboardet viser rigtige navne og betalingsmidler, fordi godkenderen skal se dem. Det hører derfor kun til på det interne net eller bag HTTPS.
+
+### Godkendelse i Slack
+
+`poolicy/slack_approvals.py` sender hver sag i køen til en Slack-kanal med knapperne **Godkend** og **Afvis**. Beskeden bliver opdateret, når sagen er afgjort, også hvis den blev afgjort i terminalen eller udløb.
+
+- Kun Slack-brugere på `--approvers`-listen kan godkende. Andre får en privat besked om, at intet er sket.
+- Hvert knaptryk skal være signeret af Slack og højst 5 minutter gammelt. Godkend har en bekræftelsesdialog, og et dobbeltklik udbetaler ikke to gange.
+- Proxyen genkontrollerer reglerne ved godkendelse. Fejler det, står koden i beskeden, og intet bliver udbetalt.
+- Beskeden viser beløb, ordre, kunde-ID og maskeret betalingsmiddel, men ikke kundens navn eller e-mail, fordi Slack er en tredjepart.
+- Slack-nøglerne ligger kun i denne proces, aldrig i agentens MCP-opsætning.
+
+**Opsætning:**
+
+1. Opret en Slack-app på api.slack.com/apps med **From a manifest**, og indsæt [slack-app-manifest.json](slack-app-manifest.json). Installer den i workspace, og inviter botten til kanalen med `/invite @poolicy`.
+2. Slack skal kunne nå din maskine. Lokalt kan du bruge en tunnel, fx `cloudflared tunnel --url http://localhost:3000`. Sæt tunnelens adresse + `/slack/interactions` som **Interactivity Request URL** i appen.
+3. Start tjenesten i din egen terminal. Nøglerne finder du under **OAuth & Permissions** (Bot Token) og **Basic Information** (Signing Secret):
+
+```bash
+export SLACK_BOT_TOKEN=xoxb-din-nøgle SLACK_SIGNING_SECRET=din-hemmelighed
+```
+
+```bash
+python3 -m poolicy.slack_approvals --db ~/poolicy-data/poolicy.db --channel C0123ABCD --approvers U01ABCDEF
+```
+
+Kanal-ID'et står nederst i kanalens detaljer. Dit bruger-ID finder du i din profil under **Kopiér medlems-ID**.
+
+**Vigtigt: barrieren holder kun, hvis MCP-serveren er agentens eneste vej til dataene.**
+
+- **Claude Desktop og andre chat-klienter uden filadgang:** Agenten kan kun nå dataene gennem værktøjerne. Det er den rene opsætning.
+- **Claude Code og Codex** har også en shell og kan læse alle filer, du selv kan læse, inklusive `poolicy.db` og audit-loggen. Læg databasen et sted, agenten ikke har adgang til, og forbyd stien i agentens tilladelser. Den sikre løsning er at køre serveren som en anden bruger eller på en anden maskine.
+- **Betalinger:** `LedgerPayments` bogfører kun i databasen, og ingen penge flytter sig. En rigtig udbyder kobles på med en klasse, der har samme `refund()`-metode og sender `idempotency_key` videre.
