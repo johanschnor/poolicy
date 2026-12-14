@@ -110,6 +110,10 @@ class CaseContext:
         return f"agent:{self.case_id}" + (f"@{self.operator}" if self.operator else "")
 
 
+# Felter i skrivende værktøjer, der indeholder tekst til et menneske, og som tjekkes for falske påstande.
+TEXT_FIELDS = frozenset({"body", "text", "message", "note", "comment", "reply"})
+
+
 # ---------- Proxy ----------
 
 class GuardrailProxy:
@@ -151,7 +155,7 @@ class GuardrailProxy:
 
     def open_case(self, case_id: str, customer_id: str, order_ids: list[str],
                   scopes: dict[str, list[str]] | None = None) -> CaseContext:
-        vault = Vault(case_id, detect_names=self.policy.detect_names)
+        vault = Vault(case_id, detect_names=self.policy.detect_names, detect_prose=self.policy.detect_prose)
         for oid in order_ids:
             try:
                 o = self.orders.get(oid)
@@ -299,6 +303,13 @@ class GuardrailProxy:
         plan = {**d.plan, "tool": tool, "policy_version": self.policy.version}
         if d.outcome == "block":
             return Decision("block", d.code, d.message, plan)
+        # §15: en kladde til en kunde må ikke påstå, at noget er sket, som ikke er sket.
+        from .claims import MESSAGES, case_facts, false_claims
+        text = " ".join(str(v) for k, v in args.items() if k in TEXT_FIELDS and isinstance(v, str))
+        kinds = false_claims(text, case_facts(self, case)) if text else []
+        if kinds:
+            return Decision("block", "FALSE_CLAIM", " ".join(MESSAGES[k] for k in kinds)
+                            + " Ret teksten, så den passer med fakta.", plan)
         if human_approved:
             return Decision("allow", "APPROVED_BY_HUMAN", "Godkendt af et menneske.", plan)
         if case.write_actions >= self.policy.max_write_actions_per_case:

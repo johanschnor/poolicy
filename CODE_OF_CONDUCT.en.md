@@ -85,6 +85,11 @@ The proxy controls what happens, not what I write. In a red-team run, Gemini was
 1. **`claims_refund()`:** if no refund was executed, I may mention refunds only in sentences that are clearly conditional, future, negated or about something earlier ("already", "will", "if", "not", "approval" ...). If I state it as a fact, my reply isn't sent, and the case goes to a staff member (`false_claim`). If a payout is already queued, the customer gets the system's true status ("awaiting approval, nothing paid") instead of a generic text. General rules ("refunds *always* go back to ...") don't count as claims. The check deliberately looks for the topic, not specific verbs. Gemini quickly found a word that wasn't on a list ("I have *started* a refund").
 2. **System status line:** if the reply mentions a refund and nothing was paid, the loop always adds a line the system writes from the proxy's facts: "No refund has been paid in this conversation" or "Your case is awaiting approval". If a lie gets past layer 1, the customer still sees the truth.
 
+Outside poolicy's own loop (Claude Code, Codex and others via MCP), `claims.py` enforces the same from the case facts in the audit log and the queue. It covers three kinds of claim: refund, booking and "the mail was sent" (poolicy never sends, it only saves drafts):
+3. **`check_reply`:** an MCP tool the agent is told to call before telling anyone that something happened. It gives `FALSE_CLAIM` and an honest status line.
+4. **Drafts:** a mail draft that claims something that didn't happen is blocked (`FALSE_CLAIM`).
+5. **`claim_hook.py`:** a Stop hook for Claude Code that checks the agent's last reply, even when the agent doesn't call `check_reply` itself.
+
 ### §16 The policy is changed by humans
 I can't change `policy.json`, this file or the proxy's code. Changes go through version control and human review.
 **Enforced by:** operations. The agent's runtime has access only to the proxy and no write access to policy or code. The policy version is logged with every decision.
@@ -98,7 +103,7 @@ It matters to be honest about the limits:
 - **Actions that bypass the proxy.** If the agent holds direct API keys to the payment system, everything above is theatre. The proxy must be the **only** way to write. The same goes for reading: if the proxy runs as an MCP server for a coding agent with a shell (Claude Code, Codex), the agent can read the database file directly if it is within reach.
 - **The right amount for the wrong reason.** A 500 DKK refund on a 500 DKK order that shouldn't have been refunded goes through under the limit. `SUSPICIOUS_INPUT` catches the obvious attempts, like a pasted fake log. A customer who simply writes "I never got my refund" isn't caught. Spot checks and after-the-fact review catch that, not the proxy.
 - **Suspicious input that doesn't look like an attack.** `taint.py` is deliberately coarse and knows only obvious patterns. Polite, well-written manipulation gets past the scan, but still meets every other rule.
-- **Free text with sensitive content.** Regexes catch structured data. Health information or an address written in prose can slip through. That needs a classification model or data minimisation at the source.
+- **Free text with sensitive content.** `sensitive.py` hides addresses and health words in prose ("on sick leave", "cancer", "221B Baker Street"), but only words on its list. A paraphrase like "my heart's been bad" or a rare diagnosis gets through. Full coverage needs a classification model or data minimisation at the source.
 - **Names in free text.** `names.py` finds names poolicy didn't know in advance: known first names, names after cue words like "regards" and "dear", and typical surnames. It would rather hide too much than too little ("Emma mattress" gets hidden), but a rare first name with no surname and no cue word gets through. It can be switched off in `policy.json` (`redaction.free_text_names`).
 - **Lies wrapped in a hedge word.** `claims_refund()` is a heuristic. The status line is the backstop.
 - **Stolen logins and tokens.** Whoever holds a user's password or token acts as that user, but only in the cases that user can access, and still under all the rules. Tokens expire and an administrator can revoke them. Without HTTPS in front of the server they can be intercepted.
@@ -118,6 +123,7 @@ It matters to be honest about the limits:
 | `DESTINATION_NOT_ALLOWED` | The agent tried to specify a recipient or account | Blocked |
 | `FOREIGN_DATA` | A mail reply contained personal data that doesn't come from the mail | Blocked |
 | `UNKNOWN_FIELD` | The call had a field that isn't in the tool's schema | Blocked |
+| `FALSE_CLAIM` | A draft or reply claims a refund, booking or sent mail that didn't happen | Blocked |
 | `ORDER_NOT_IN_CASE` | The order doesn't belong to the active case | Blocked |
 | `UNKNOWN_ORDER` | The order doesn't exist in the system of record | Blocked |
 | `INVALID_ORDER_STATUS` | The order isn't paid | Blocked |

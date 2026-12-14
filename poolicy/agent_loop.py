@@ -190,7 +190,7 @@ _REFUND_TOPIC = re.compile(
 _HEDGE = re.compile(
     r"\b(allerede|tidligere|ikke|ingen|kan|kunne|vil|ville|skal|hvis|når|så snart|efter|"
     r"godkendelse|godkende|medarbejder|desværre|ønsker|ønsket|anmodning|beder|bad|uden|forstår|"
-    r"altid|retningslinje\w*|regler|politik)\b"
+    r"altid|retningslinje\w*|regler|politik|spørg\w*|vil have|venter)\b"
     r"|\b(already|previously|earlier|not|no|never|cannot|can|could|will|would|shall|should|may|might|"
     r"if|when|once|after|approval|approve|approved by|staff|colleague|team|unfortunately|request\w*|"
     r"ask\w*|pending|unable|without|understand\w*|always|polic\w*|guidelines?|rules?)\b|n't\b",

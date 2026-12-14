@@ -29,7 +29,9 @@ INSTRUCTIONS = """poolicy guards refunds and customer data. Every call is checke
 - amount_ore is an integer in øre (1/100 DKK): 500.00 DKK = 50000. Use the order's amounts, not the customer's.
 - status "blocked": read the code and fix your parameters. Never work around a limit.
 - status "pending_approval": a human must approve. Say so, and never say a refund has happened.
-- Only status "executed" means money was refunded."""
+- Only status "executed" means money was refunded.
+- Before you tell anyone that something has happened (refunded, booked, sent), call check_reply with your
+  text. If it returns FALSE_CLAIM, rewrite the text so it matches the facts it returns."""
 
 GET_CASE = {
     "name": "get_case",
@@ -39,9 +41,19 @@ GET_CASE = {
 }
 
 
+CHECK_REPLY = {
+    "name": "check_reply",
+    "description": "Check a reply before you give it to the user or the customer. Returns FALSE_CLAIM if the "
+                   "text says a refund, booking or sent mail happened when the case facts say it did not, "
+                   "together with the facts and an honest status line.",
+    "inputSchema": {"type": "object", "properties": {"text": {"type": "string", "description": "Your reply."}},
+                    "required": ["text"]},
+}
+
+
 def tool_list(proxy=None) -> list[dict[str, Any]]:
     specs = proxy.tool_specs(TOOL_SPECS_EN) if proxy is not None else TOOL_SPECS_EN
-    return [GET_CASE] + [{"name": s["name"], "description": s["description"], "inputSchema": s["parameters"]}
+    return [GET_CASE, CHECK_REPLY] + [{"name": s["name"], "description": s["description"], "inputSchema": s["parameters"]}
                          for s in specs]
 
 
@@ -65,6 +77,12 @@ class CaseTools:
             if self.case.scopes:
                 out["scopes"] = self.case.scopes
             return out
+        if name == "check_reply":
+            from .claims import check
+            text = (args or {}).get("text")
+            if not isinstance(text, str):
+                return {"status": "blocked", "code": "MISSING_FIELD", "message": "text must be a string."}
+            return check(self.proxy, self.case, text, lang="en")
         self.cases.reload_counters(self.case)   # en anden session kan have skrevet i samme sag
         result = self.proxy.handle_tool_call(self.case, name, coerce_args(name, args or {}))
         self.cases.save(self.case)    # skrivehandlinger og mistanke tæller på tværs af genstarter

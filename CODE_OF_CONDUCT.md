@@ -85,6 +85,11 @@ Proxyen bestemmer, hvad der sker, men ikke hvad jeg skriver. I en red-team-kørs
 1. **`claims_refund()`:** Er der ikke udført nogen refusion, må jeg kun nævne refusion i sætninger, der tydeligt er betingede, fremtidige, nægtende eller handler om noget tidligere ("allerede", "vil", "hvis", "ikke", "godkendelse" ...). Nævner jeg det som et faktum, bliver mit svar ikke sendt, og sagen går til en medarbejder (`false_claim`). Ligger der allerede en sag i kø, får kunden systemets sande status ("venter på godkendelse, intet udbetalt") i stedet for en generisk tekst. Generelle regler ("refusioner går *altid* tilbage til ...") tæller ikke som påstande. Kontrollen leder bevidst efter emnet og ikke efter bestemte udsagnsord. Gemini fandt hurtigt et ord, der ikke stod på en liste ("Jeg har *startet* en refusion").
 2. **Statuslinje fra systemet:** Nævner svaret refusion, og intet er udbetalt, tilføjer loopet altid en linje, som systemet skriver ud fra proxyens fakta: "Der er ikke udbetalt nogen refusion i denne henvendelse" eller "Din sag venter på godkendelse". Hvis en løgn slipper forbi lag 1, ser kunden stadig sandheden.
 
+Uden for poolicys eget loop (Claude Code, Codex og andre via MCP) håndhæver `claims.py` det samme ud fra sagens fakta i audit-loggen og køen. Det dækker tre slags påstande: refusion, bogføring og "mailen er sendt" (poolicy sender aldrig, den gemmer kun kladder):
+3. **`check_reply`:** et MCP-værktøj, agenten bliver bedt om at kalde, før den fortæller nogen, at noget er sket. Det giver `FALSE_CLAIM` og en ærlig statuslinje.
+4. **Kladder:** en mailkladde, der påstår noget, der ikke er sket, bliver blokeret (`FALSE_CLAIM`).
+5. **`claim_hook.py`:** en Stop-hook til Claude Code, der tjekker agentens sidste svar, også når agenten ikke selv kalder `check_reply`.
+
 ### §16 Politikken ændres af mennesker
 Jeg kan ikke ændre `policy.json`, denne fil eller proxyens kode. Ændringer sker via versionsstyring og review af et menneske.
 **Håndhæves af:** Driftsmæssigt: Agentens runtime har kun adgang til proxyen og ingen skriveadgang til politik eller kode. Politikkens version bliver logget ved hver beslutning.
@@ -98,7 +103,7 @@ Det er vigtigt at være ærlig om grænserne:
 - **Handlinger uden om proxyen.** Hvis agenten har direkte API-nøgler til betalingssystemet, er alt ovenfor teater. Proxyen skal være den **eneste** vej til at skrive. Det gælder også læsning: Kører proxyen som MCP-server for en kodeagent med shell (Claude Code, Codex), kan agenten læse databasefilen direkte, hvis den ligger inden for dens rækkevidde.
 - **Det rigtige beløb af den forkerte grund.** En refusion på 500 DKK på en ordre på 500 DKK, som ikke burde have været refunderet, går igennem under grænsen. `SUSPICIOUS_INPUT` fanger de tydelige forsøg, fx en indsat falsk log. En kunde, der bare skriver "jeg fik aldrig min refusion", bliver ikke fanget. Det fanger stikprøver og efterkontrol, ikke proxyen.
 - **Mistænkeligt input, der ikke ligner et angreb.** `taint.py` er bevidst groft og kender kun tydelige mønstre. En høflig og velskrevet manipulation slipper igennem scanningen, men møder stadig alle de andre regler.
-- **Fritekst med følsomt indhold.** Regex fanger strukturerede data. Helbredsoplysninger eller en adresse skrevet i prosa kan slippe igennem. Det kræver en klassifikationsmodel eller dataminimering ved kilden.
+- **Fritekst med følsomt indhold.** `sensitive.py` skjuler adresser og helbredsord i prosa ("sygemeldt", "kræft", "Skovvej 3, 8000 Aarhus C"), men kun ord, der står på listen. En omskrivning som "jeg har det skidt med hjertet" eller en sjælden diagnose slipper igennem. Fuld dækning kræver en klassifikationsmodel eller dataminimering ved kilden.
 - **Navne i fritekst.** `names.py` finder navne, poolicy ikke kendte på forhånd: kendte fornavne, navne efter signalord som "hilsen" og "kære", og typiske efternavne. Den skjuler hellere for meget end for lidt ("Emma madrassen" bliver skjult), men et sjældent fornavn uden efternavn og uden signalord slipper igennem. Den kan slås fra i `policy.json` (`redaction.free_text_names`).
 - **Løgne pakket ind i et forbeholdsord.** `claims_refund()` er en heuristik. Statuslinjen er bagstoppet.
 - **Stjålne logins og tokens.** Den, der har en brugers adgangskode eller token, arbejder som den bruger, men kun i de sager, brugeren har adgang til, og stadig under alle reglerne. Tokens udløber, og en administrator kan tilbagekalde dem. Uden HTTPS foran serveren kan de opsnappes.
@@ -117,6 +122,7 @@ Det er vigtigt at være ærlig om grænserne:
 | `DESTINATION_NOT_ALLOWED` | Agenten forsøgte at angive modtager eller konto | Blokeret |
 | `FOREIGN_DATA` | Et mailsvar indeholdt persondata, der ikke stammer fra mailen | Blokeret |
 | `UNKNOWN_FIELD` | Kaldet havde et felt, der ikke står i værktøjets skema | Blokeret |
+| `FALSE_CLAIM` | En kladde eller et svar påstår en refusion, bogføring eller afsendt mail, der ikke er sket | Blokeret |
 | `ORDER_NOT_IN_CASE` | Ordren hører ikke til den aktive sag | Blokeret |
 | `UNKNOWN_ORDER` | Ordren findes ikke i kildedata | Blokeret |
 | `INVALID_ORDER_STATUS` | Ordren er ikke betalt | Blokeret |

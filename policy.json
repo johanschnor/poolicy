@@ -1,5 +1,5 @@
 {
-  "version": "2026-12-14b",
+  "version": "2026-12-14c",
   "tools": {
     "lookup_order": {
       "kind": "read"
@@ -58,6 +58,7 @@
     "kontonummer"
   ],
   "redaction": {
-    "free_text_names": true
+    "free_text_names": true,
+    "free_text_health_and_addresses": true
   }
 }

@@ -12,6 +12,9 @@ En deterministisk barriere mellem en AI-agent, følsomme data og produktionshand
 - **`poolicy/audit.py`:** append-only log med hash-kæde.
 - **`poolicy/agent_loop.py`:** tool-calling loop, som ikke er bundet til en bestemt LLM-udbyder. Blokeringer bliver sendt tilbage som tool-resultat, så modellen kan rette sig, og loopet stopper hårdt, hvis modellen sidder fast.
 - **`poolicy/mcp_server.py`, `poolicy/mcp_http.py`, `poolicy/auth.py`:** proxyen som MCP-server lokalt (stdio) eller centralt over HTTP med login.
+- **`poolicy/claims.py`, `poolicy/claim_hook.py`:** fanger svar og kladder, der påstår en refusion, bogføring eller afsendt mail, som ikke er sket.
+- **`poolicy/sensitive.py`:** adresser og helbredsoplysninger i fritekst. Slås fra med `redaction.free_text_health_and_addresses` i `policy.json`.
+- **`poolicy/model_proxy.py`:** proxy foran selve model-API'et, der skjuler persondata i alle prompts. Se nedenfor.
 - **`poolicy/connectors/`:** forbindelser til Shopify, mail (IMAP), SQL-databaser og e-conomic.
 - **`poolicy/admin.py`, `poolicy/slack_approvals.py`, `poolicy/dashboard.py`, `poolicy/sqlite_store.py`:** sager, brugere og godkendelser fra terminalen, Slack eller et web-dashboard, og varig tilstand i SQLite. Se nedenfor.
 - **`agent_demo.py`:** loopet kørt med en scriptet model. En rigtig model kobles på ved at implementere `ChatModel`.
@@ -76,6 +79,21 @@ python3 -m poolicy.admin --db ~/poolicy-data/poolicy.db approve APR-0001 --by di
 ```
 
 `reject`, `verify-audit` og `--policy` findes også. Godkendelsen evaluerer reglerne igen, og den, der bad om handlingen, kan ikke godkende den.
+
+### Falske påstande
+
+Proxyen styrer, hvad der sker, men ikke hvad agenten skriver. Tre lag fanger et svar som "Jeg har refunderet 6.000 kr.", når pengene kun venter på godkendelse:
+
+- **`check_reply`:** et MCP-værktøj, som agenten bliver bedt om at kalde med sit svar. Det sammenligner svaret med sagens fakta og giver `FALSE_CLAIM` og en ærlig statuslinje, hvis det ikke passer.
+- **Kladder:** `draft_reply` afviser en kladde, der påstår noget, der ikke er sket.
+- **Stop-hook til Claude Code:** tjekker agentens sidste svar, også hvis agenten ikke kalder `check_reply`. Ved en falsk påstand må agenten rette svaret. Sker det igen, får du en advarsel. Tilføj i `.claude/settings.json`:
+
+```json
+{"hooks": {"Stop": [{"hooks": [{"type": "command",
+  "command": "python3 -m poolicy.claim_hook --db ~/poolicy-data/poolicy.db --case CASE-1"}]}]}}
+```
+
+Codex og andre klienter har ikke en tilsvarende hook, så her er `check_reply` og kladde-spærringen de lag, der virker.
 
 ### MCP over HTTP med login
 
@@ -204,3 +222,17 @@ Kanal-ID'et står nederst i kanalens detaljer. Dit bruger-ID finder du i din pro
 - **Claude Desktop og andre chat-klienter uden filadgang:** Agenten kan kun nå dataene gennem værktøjerne. Det er den rene opsætning.
 - **Claude Code og Codex** har også en shell og kan læse alle filer, du selv kan læse, inklusive `poolicy.db` og audit-loggen. Læg databasen et sted, agenten ikke har adgang til, og forbyd stien i agentens tilladelser. Den sikre løsning er at køre serveren som en anden bruger eller på en anden maskine.
 - **Betalinger:** `LedgerPayments` bogfører kun i databasen, og ingen penge flytter sig. En rigtig udbyder kobles på med en klasse, der har samme `refund()`-metode og sender `idempotency_key` videre.
+
+## Proxy foran model-API'et
+
+MCP-serveren beskytter det, der går gennem poolicys værktøjer. Et program kan også sende tekst direkte til modellen, fx en indsat mail. `model_proxy.py` står mellem programmet og udbyderens API og skjuler navne, e-mails, CPR, kort, adresser og helbredsord i alt, der sendes. Svaret får de rigtige værdier sat ind igen, så programmet virker som før.
+
+```bash
+python3 -m poolicy.model_proxy --upstream https://api.din-udbyder.com --audit ~/poolicy-data/model.audit.jsonl
+```
+
+Peg programmet på `http://127.0.0.1:8767` i stedet for udbyderen. De fleste SDK'er har en base-URL til det, fx `ANTHROPIC_BASE_URL` eller `OPENAI_BASE_URL`. API-nøglen sendes videre uændret og logges aldrig. Send headeren `X-Poolicy-Session` med et samtale-id, så samme person får samme pladsholder i hele samtalen, og samtaler holdes adskilt.
+
+Proxyen kender ikke nogen udbyders format. Den går hele JSON-kroppen igennem og lader kun strukturelle felter (`model`, `role`, `id` …) og værktøjsskemaer være. Audit-loggen får antal og slags skjulte værdier, aldrig indholdet.
+
+**Grænser:** Streaming sendes igennem uændret, så programmet ser pladsholderne i stedet for de rigtige værdier. Udbyderen ser dem stadig ikke. Andet end JSON, fx filupload, afvises. Tekst i billeder kan proxyen ikke læse.

@@ -51,9 +51,10 @@ class UnknownTokenError(ValueError):
 class Vault:
     """Per-sag mapping mellem tokens og rigtige værdier. Lever kun i proxyen."""
 
-    def __init__(self, case_id: str, *, detect_names: bool = False):
+    def __init__(self, case_id: str, *, detect_names: bool = False, detect_prose: bool = False):
         self.case_id = case_id
         self.detect_names = detect_names
+        self.detect_prose = detect_prose
         self._by_token: dict[str, str] = {}
         self._by_value: dict[tuple[str, str], str] = {}
         self._counters: dict[str, int] = {}
@@ -74,6 +75,10 @@ class Vault:
             return value
         return self._token_for(kind.upper(), value)
 
+    def tokens(self) -> list[str]:
+        """Alle tokens i den rækkefølge, de blev udstedt."""
+        return list(self._by_token)
+
     def raw_values(self) -> list[str]:
         """Alle rå værdier, vaulten skjuler. Til lækagekontrol i tests og red-team."""
         return list(self._by_token.values())
@@ -91,6 +96,11 @@ class Vault:
     def _redact_text(self, text: str) -> str:
         # 0) Navne i fritekst, som ikke var kendt på forhånd (names.py). Registreres, så de
         #    får samme token i resten af sagen og kan sættes ind igen ved udførelse.
+        if self.detect_prose:
+            # Adresser og helbredsord i prosa (sensitive.py). Før navne: "Skovvej 3" er en adresse.
+            from .sensitive import detect as detect_prose
+            for value, kind in detect_prose(text):
+                self.register(value, kind)
         if self.detect_names:
             from .names import detect
             for name in detect(text):
