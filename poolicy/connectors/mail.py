@@ -55,6 +55,23 @@ DRAFT_REPLY = Tool("draft_reply", "Save a reply to a mail as a draft for a human
                        "required": ["folder", "uid", "body"]}, kind="write")
 
 
+def _words(text: str) -> set[str]:
+    return set(re.findall(r"[\w.@+-]+", text.lower()))
+
+
+def foreign_values(body: str, source: str, known: list[str]) -> list[str]:
+    """Følsomme værdier (fra vaulten) i et svar, som ikke stammer fra den mail, der svares på.
+    Et svar til leverandøren må ikke kunne bære Bos e-mail, bare fordi agenten har set den."""
+    body_l, src = body.lower(), _words(source)
+    out = []
+    for v in known:
+        if len(v) < 4 or not re.search(r"(?<!\w)" + re.escape(v.lower()) + r"(?!\w)", body_l):
+            continue
+        if not _words(v) <= src:
+            out.append(v)
+    return out
+
+
 def _quote(folder: str) -> str:
     return '"' + folder.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
@@ -185,6 +202,12 @@ class MailConnector(Connector):
         finally:
             c.logout()
         self._register(case, msg)
+        source = " ".join(str(msg.get(h, "")) for h in ("From", "To", "Cc", "Reply-To", "Subject")) + " " + _text(msg, 10**6)
+        foreign = foreign_values(str(args["body"]), source, case.vault.raw_values())
+        if foreign:
+            return Decision("block", "FOREIGN_DATA",
+                            "Svaret indeholder personoplysninger, der ikke stammer fra mailen eller dens afsender: "
+                            f"{', '.join(sorted(set(case.vault.redact(foreign))))}. Fjern dem.")
         to = msg.get("Reply-To") or msg.get("From")
         subject = str(msg.get("Subject", ""))
         return Decision("allow", "DRAFT_ONLY", "Gemmes som kladde. Intet sendes.", {

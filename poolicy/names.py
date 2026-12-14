@@ -84,8 +84,8 @@ CUES = re.compile(
     r"kære|hej|hejsa|goddag|dear|hi|hello|regards|best\s+regards|kind\s+regards|best|cheers|sincerely|"
     r"thanks|tak|mit\s+navn\s+er|jeg\s+hedder|my\s+name\s+is|kontaktperson|kontakt|ring\s+til|"
     r"spørg|skriv\s+til|att\.?|attn\.?|v/|c/o)\b)[ \t]*[,:]?[ \t]*\n?[ \t]*"
-    r"(?:(?:hr|fru|frk|mr|mrs|ms|miss|dr|prof)\.?[ \t]+)?$"
-    r"|(?:\b(?:Hr|Fru|Frk|Mr|Mrs|Ms|Miss|Dr|Prof)\.?[ \t]+$)", re.IGNORECASE)
+    r"(?:(?:hr|fru|frk|mr|mrs|ms|miss|dr|prof)\.?[ \t]+)?\Z"
+    r"|(?:\b(?:Hr|Fru|Frk|Mr|Mrs|Ms|Miss|Dr|Prof)\.?[ \t]+\Z)", re.IGNORECASE)   # \Z: "$" matcher før et sidste \n
 
 WORD = re.compile(r"[A-ZÆØÅÄÖÜÉ][a-zæøåäöüéèáíóúß]+(?:-[A-ZÆØÅ][a-zæøåäöüéèáíóú]+)?|[A-ZÆØÅ]\.")
 PARTICLES = {"von", "van", "de", "der", "den", "da", "af", "la", "le", "bin", "al"}

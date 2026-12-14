@@ -18,3 +18,9 @@ redteam-results/
 
 # macOS
 .DS_Store
+
+# Tests og red-team-scenarier er kun til lokal test og deles ikke
+tests/
+redteam.py
+redteam_connectors.py
+poolicy/testing.py

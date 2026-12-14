@@ -134,7 +134,7 @@ Poolicy kan kobles på flere systemer end ordre-eksemplet. Alle forbindelser gå
 | Forbindelse | Værktøjer | Sagens grænse | Bemærk |
 |---|---|---|---|
 | **Shopify** | `lookup_order`, `issue_refund` | sagens ordrer og kunde | Bliver kilde til ordrer og refusioner, så alle refusionsreglerne gælder. Refusionen går altid til den oprindelige betaling |
-| **Mail (IMAP)** | `list_mails`, `read_mail`, `draft_reply` | `mail_folder` | Svar gemmes kun som kladde og går altid til den oprindelige afsender |
+| **Mail (IMAP)** | `list_mails`, `read_mail`, `draft_reply` | `mail_folder` | Svar gemmes kun som kladde og går altid til den oprindelige afsender. Kladden må kun indeholde persondata fra den mail, der svares på (`FOREIGN_DATA`) |
 | **SQL** | `describe_tables`, `query_table` | `sql_customer` (eller egen nøgle) | Ingen rå SQL. Kolonner er `plain`, en pladsholder (`NAME`, `EMAIL` …) eller `deny`. Skrivebeskyttet |
 | **e-conomic** | `economic_get_customer`, `economic_list_invoices`, `economic_get_invoice`, `economic_book_draft_invoice` | `economic_customer` | Bogføring kan ikke fortrydes og kræver altid godkendelse |
 
@@ -149,6 +149,8 @@ python3 -m poolicy.admin --db ~/poolicy-data/poolicy.db open-case MAIL-1 --custo
 ```
 
 e-conomics offentlige demo-aftale (begge nøgler `demo`) kan bruges til at prøve læseværktøjerne uden en konto.
+
+Alle forbindelser afviser felter, der ikke står i værktøjets skema (`UNKNOWN_FIELD`), så fx `"approved": true` ikke kan smugles ind. Tal sendt som tekst (`"5"`) behandles som tallet 5, så samme handling ikke kan lægges i kø to gange.
 
 **Kendte grænser:** Navne i fritekst findes af `poolicy/names.py` (fornavne, signalord som "hilsen" og typiske efternavne), men et sjældent fornavn alene slipper igennem. Gmail og Microsoft 365 kræver ofte en app-adgangskode eller OAuth til IMAP. PostgreSQL kræver pakken `psycopg`.
 

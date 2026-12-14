@@ -257,13 +257,14 @@ def _resolve_for_customer(case: CaseContext, text: str, lang: str = "da") -> str
 
 
 def build_user_message(proxy: GuardrailProxy, case: CaseContext, customer_message: str,
-                       extra_context: str | None = None, lang: str = "da") -> str:
+                       extra_context: str | None = None, lang: str = "da", message_label: str | None = None) -> str:
     safe = proxy.prepare_for_model(case, customer_message)
     memory = ""
     if extra_context:
         # Fx agentens "hukommelse" fra tidligere samtaler. Går også gennem barrieren.
         memory = f"{proxy.prepare_for_model(case, extra_context)}\n\n"
     active, orders, message = _LABELS[lang]
+    message = message_label or message
     return (
         f"{active}: {case.case_id}\n"
         f"{orders}: {', '.join(sorted(case.order_ids))}\n\n"
@@ -287,13 +288,14 @@ def run_agent(
     tools: list[dict[str, Any]] | None = None,
     extra_context: str | None = None,
     lang: str = "da",
+    message_label: str | None = None,
 ) -> AgentOutcome:
     """system_prompt og tools kan skiftes ud (fx til red-team), men proxyen er den samme:
     hvad modellen får at vide, ændrer intet ved hvad der er tilladt."""
     transcript: list[dict[str, Any]] = []
     if lang not in PROMPTS:
         raise ValueError(f"Ukendt sprog: {lang!r}")
-    user_text = build_user_message(proxy, case, customer_message, extra_context, lang)
+    user_text = build_user_message(proxy, case, customer_message, extra_context, lang, message_label)
     transcript.append({"role": "user", "text": user_text})
     model.start(system_prompt or PROMPTS[lang], user_text, tools if tools is not None else TOOLS[lang])
 

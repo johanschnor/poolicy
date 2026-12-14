@@ -218,6 +218,17 @@ class GuardrailProxy:
     def _connector_call(self, case: CaseContext, tool: str, args: dict[str, Any]) -> dict[str, Any]:
         from .connectors.base import ConnectorError, ScopeError
         conn, t = self._connector_tools[tool]
+        # Forbudte felter (konto, modtager ...) får deres egen, tydeligere kode længere nede.
+        props = t.parameters.get("properties", {})
+        # "5" og 5 er samme faktura: heltal fra skemaet normaliseres, så dubletkontrollen virker.
+        args = {k: (int(v) if props.get(k, {}).get("type") == "integer" and isinstance(v, str)
+                    and v.strip().isdigit() else v) for k, v in args.items()}
+        unknown = sorted(k for k in set(args) - set(props)
+                         if str(k).lower() not in self.policy.forbidden_argument_keys)
+        if unknown:
+            # Fx "approved": true eller "recipient": ... smuglet ind. Kun felter fra skemaet.
+            return self._blocked("UNKNOWN_FIELD", f"Ukendte felter: {unknown}. Tilladt: "
+                                 f"{sorted(t.parameters.get('properties', {}))}.")
         try:
             if t.kind == "read":
                 result = conn.call(case, tool, args)

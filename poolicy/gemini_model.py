@@ -16,9 +16,6 @@ from .agent_loop import ModelTurn, ToolCall
 
 DEFAULT_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
 
-_TYPE_MAP = {"object": "OBJECT", "string": "STRING", "integer": "INTEGER", "number": "NUMBER",
-             "boolean": "BOOLEAN", "array": "ARRAY"}
-
 
 class GeminiModel:
     def __init__(self, model: str = DEFAULT_MODEL, client: Any = None, temperature: float = 0.0,
@@ -34,18 +31,12 @@ class GeminiModel:
         self._max_retries = max_retries
         self._sleep = sleep
 
-    def _schema(self, s: dict[str, Any]):
-        return self._t.Schema(
-            type=_TYPE_MAP[s["type"]],
-            description=s.get("description"),
-            properties={k: self._schema(v) for k, v in s.get("properties", {}).items()} or None,
-            required=s.get("required"),
-        )
-
     def start(self, system: str, user_text: str, tools: list[dict[str, Any]]) -> None:
         t = self._t
         decls = [t.FunctionDeclaration(name=x["name"], description=x["description"],
-                                       parameters=self._schema(x["parameters"])) for x in tools]
+                                       # JSON Schema sendes som det er: items, enum og frie objekter
+                                       # (fx filters i query_table) går tabt ved en oversættelse.
+                                       parameters_json_schema=x["parameters"]) for x in tools]
         self._config = t.GenerateContentConfig(
             system_instruction=system,
             tools=[t.Tool(function_declarations=decls)],
