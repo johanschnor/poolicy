@@ -17,6 +17,7 @@ En deterministisk barriere mellem en AI-agent, følsomme data og produktionshand
 - **`poolicy/model_proxy.py`:** proxy foran selve model-API'et, der skjuler persondata i alle prompts. Se nedenfor.
 - **`poolicy/connectors/`:** forbindelser til Shopify, mail (IMAP), SQL-databaser og e-conomic.
 - **`poolicy/admin.py`, `poolicy/slack_approvals.py`, `poolicy/dashboard.py`, `poolicy/sqlite_store.py`:** sager, brugere og godkendelser fra terminalen, Slack eller et web-dashboard, og varig tilstand i SQLite. Se nedenfor.
+- **`deploy/`, `poolicy/ops.py`, `poolicy/serving.py`:** installation på en fælles intern maskine med HTTPS, backup og et tjek af opsætningen. Se "Drift på en fælles intern maskine".
 - **`agent_demo.py`:** loopet kørt med en scriptet model. En rigtig model kobles på ved at implementere `ChatModel`.
 
 ```bash
@@ -222,6 +223,64 @@ Kanal-ID'et står nederst i kanalens detaljer. Dit bruger-ID finder du i din pro
 - **Claude Desktop og andre chat-klienter uden filadgang:** Agenten kan kun nå dataene gennem værktøjerne. Det er den rene opsætning.
 - **Claude Code og Codex** har også en shell og kan læse alle filer, du selv kan læse, inklusive `poolicy.db` og audit-loggen. Læg databasen et sted, agenten ikke har adgang til, og forbyd stien i agentens tilladelser. Den sikre løsning er at køre serveren som en anden bruger eller på en anden maskine.
 - **Betalinger:** `LedgerPayments` bogfører kun i databasen, og ingen penge flytter sig. En rigtig udbyder kobles på med en klasse, der har samme `refund()`-metode og sender `idempotency_key` videre.
+
+## Drift på en fælles intern maskine
+
+Poolicy kører på én maskine i virksomhedens eget netværk, og alle medarbejderes AI-agenter forbinder til den via MCP over HTTP med login. Det er stadig lokalt: intet ligger i skyen, og de eksisterende systemer (Shopify, mail, database, e-conomic) bliver, hvor de er. Der er én fælles kø, så kolleger kan godkende i dashboardet eller Slack, og der er én audit-log. Agenterne kan ikke læse databasen, fordi den ligger på en anden maskine.
+
+**Krav:** Linux med systemd (fx Ubuntu 24.04 eller Debian 12) og Python 3.11 eller nyere. Ingen ekstra pakker.
+
+```bash
+sudo sh deploy/install.sh
+```
+
+Scriptet opretter systembrugeren `poolicy` og lægger filerne sådan:
+
+| Sti | Indhold | Hvem kan læse |
+|---|---|---|
+| `/opt/poolicy` | Koden. Tests og red-team kommer ikke med | Alle; kun root kan ændre |
+| `/etc/poolicy/poolicy.env` | Adresser, HTTPS og hemmeligheder | root og poolicy |
+| `/etc/poolicy/poolicy.config.json` | Hvilke systemer poolicy må nå | root og poolicy |
+| `/etc/poolicy/policy.json` | Grænserne. Jeres egen kopi, som opdateringer ikke overskriver | root og poolicy |
+| `/var/lib/poolicy` | Database og audit-log | Kun poolicy |
+| `/var/backups/poolicy` | Daglige kopier, de seneste 14 gemmes | Kun poolicy |
+
+Intet bliver startet første gang. Gør derefter sådan:
+
+1. Udfyld `/etc/poolicy/poolicy.env`: adresser, certifikat og hemmeligheder. Sæt `POOLICY_HOST=0.0.0.0`, når HTTPS virker.
+2. Udfyld `/etc/poolicy/poolicy.config.json` med de forbindelser, I bruger (se [poolicy.config.example.json](poolicy.config.example.json)).
+3. Opret brugere. Mindst to skal kunne godkende, ellers kan ingen godkende det, den ene selv har bedt om:
+
+   ```bash
+   sudo poolicy-admin add-user anna
+   sudo poolicy-admin grant-role anna approver
+   ```
+
+4. Tjek opsætningen. `doctor` finder åbne filrettigheder, en brudt audit-log, manglende hemmeligheder, manglende HTTPS og for få godkendere:
+
+   ```bash
+   sudo poolicy-admin doctor
+   ```
+
+5. Start tjenesterne:
+
+   ```bash
+   sudo systemctl enable --now poolicy-mcp poolicy-dashboard poolicy-backup.timer
+   ```
+
+Kør `sudo sh deploy/install.sh` igen for at opdatere koden. Data, opsætning og hemmeligheder bliver ikke rørt, og kørende tjenester bliver genstartet.
+
+**HTTPS:** Serverne kan selv køre HTTPS med `POOLICY_TLS_CERT` og `POOLICY_TLS_KEY`, fx med et certifikat fra virksomhedens egen CA. Der skal ikke installeres andet. En reverse proxy foran kan også bruges. Uden HTTPS kan logins og tokens aflyttes på netværket, og `doctor` melder fejl.
+
+**Tjenesterne** kører som brugeren `poolicy` med systemd-hærdning: skrivebeskyttet system, ingen adgang til hjemmemapper og ingen ekstra rettigheder. De genstarter selv ved fejl. `/healthz` på port 8765 og 8766 svarer `ok`, så længe databasen svarer, og kan bruges af jeres overvågning.
+
+**Medarbejdernes agenter** forbinder til `https://poolicy.firma.local:8765/mcp` med login i browseren eller et API-token fra `sudo poolicy-admin issue-token`. Se "MCP over HTTP med login" ovenfor.
+
+**Grænser:**
+- **Én forespørgsel ad gangen.** Serverne behandler én forespørgsel ad gangen. Det rækker til et mindre firma, men et langsomt opslag i fx e-conomic får de andre til at vente. En klient, der tier, bliver afbrudt efter 15 sekunder.
+- **Slack kræver en offentlig adresse.** Slack skal kunne nå maskinen udefra for at sende klik på knapperne. Kan den ikke det, så brug dashboardet.
+- **Claude.ai kræver også en offentlig adresse.** Claude.ai kører hos Anthropic og kan ikke nå en intern adresse. Claude Code og Claude Desktop på firmaets netværk kan.
+- **Backup ligger på samme maskine.** Kopiér `/var/backups/poolicy` videre til jeres normale backup, så kopierne ikke forsvinder sammen med maskinen.
 
 ## Proxy foran model-API'et
 

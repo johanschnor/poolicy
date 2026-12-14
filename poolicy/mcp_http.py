@@ -28,6 +28,7 @@ from typing import Any
 
 from .auth import AuthStore, Principal
 from .mcp_server import CaseTools, handle_jsonrpc
+from .serving import CLIENT_TIMEOUT, add_tls_args, enable_tls, health
 from .sqlite_store import build_proxy
 
 MAX_BODY = 1_000_000
@@ -279,6 +280,8 @@ def make_handler(app: App):
 
         def do_GET(self):
             path, _, query = self.path.partition("?")
+            if path == "/healthz":
+                return self._send(*health(app.proxy.db))
             if path.startswith("/.well-known/oauth-protected-resource"):
                 return self._send(200, app.resource_metadata())
             if path == "/.well-known/oauth-authorization-server":
@@ -342,12 +345,17 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--public-url", help="Adressen klienter bruger, fx https://poolicy.firma.dk (standard: http://host:port)")
     ap.add_argument("--allow-origin", action="append", default=[], help="Ekstra tilladt Origin-header")
     ap.add_argument("--policy")
+    add_tls_args(ap)
     a = ap.parse_args(argv)
-    public = a.public_url or f"http://{a.host}:{a.port}"
+    scheme = "https" if a.tls_cert else "http"
+    public = a.public_url or f"{scheme}://{a.host}:{a.port}"
     if not public.startswith("https://") and a.host not in ("127.0.0.1", "localhost", "::1"):
-        print("Advarsel: tokens sendes uden HTTPS. Brug --public-url https://... bag en TLS-proxy.", file=sys.stderr)
+        print("Advarsel: tokens sendes uden HTTPS. Brug --tls-cert/--tls-key eller en TLS-proxy foran.", file=sys.stderr)
     app = App(a.db, public, policy_path=a.policy, allowed_origins=tuple(a.allow_origin))
-    server = HTTPServer((a.host, a.port), make_handler(app))
+    handler = make_handler(app)
+    handler.timeout = CLIENT_TIMEOUT
+    server = HTTPServer((a.host, a.port), handler)
+    enable_tls(server, a.tls_cert, a.tls_key)
     print(f"poolicy MCP: {public}/mcp  (lytter på {a.host}:{a.port})", flush=True)
     try:
         server.serve_forever()

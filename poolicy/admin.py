@@ -77,6 +77,11 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("grant-role", help="fx approver: må godkende i web-dashboardet")
     p.add_argument("username"); p.add_argument("role")
     sub.add_parser("list-tokens")
+    p = sub.add_parser("backup", help="sikker kopi af database og audit-log, mens serverne kører")
+    p.add_argument("--out", required=True); p.add_argument("--keep", type=int, default=14)
+    p = sub.add_parser("doctor", help="tjek opsætningen til drift")
+    p.add_argument("--public-url", action="append", default=[],
+                   help="adresser, brugerne bruger (standard: $POOLICY_MCP_URL og $POOLICY_DASHBOARD_URL)")
     a = ap.parse_args(argv)
 
     proxy, cases = build_proxy(a.db, policy_path=a.policy)
@@ -133,6 +138,22 @@ def _run(a, proxy, cases) -> int:
         return 0 if result.get("status") in ("executed", "rejected") else 1
     elif a.cmd in ("add-user", "disable-user", "grant", "issue-token", "revoke-tokens", "list-tokens", "grant-role"):
         return _users(a, proxy)
+    elif a.cmd == "backup":
+        from .ops import backup
+        if not proxy.audit.verify():
+            print("Advarsel: audit-loggen er brudt. Kopien tages alligevel, så den kan undersøges.", file=sys.stderr)
+        target = backup(a.db, proxy.audit.path, a.out, keep=a.keep)
+        print(f"Backup: {target}")
+    elif a.cmd == "doctor":
+        import os
+        from .ops import doctor
+        urls = a.public_url or [u for u in (os.environ.get("POOLICY_MCP_URL"), os.environ.get("POOLICY_DASHBOARD_URL")) if u]
+        results = doctor(proxy, a.db, proxy.audit.path, urls)
+        for ok, msg in results:
+            print(("  ok   " if ok else "  FEJL ") + msg)
+        bad = sum(1 for ok, _ in results if not ok)
+        print(f"\n{bad} problem(er)." if bad else "\nAlt ser fint ud.")
+        return 1 if bad else 0
     elif a.cmd == "verify-audit":
         ok = proxy.audit.verify()
         print(f"Audit-log {'intakt' if ok else 'BRUDT'}: {len(proxy.audit.entries())} hændelser.")

@@ -1,0 +1,39 @@
+[Unit]
+Description=poolicy: godkendelser i Slack (valgfri)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -m poolicy.slack_approvals --db /var/lib/poolicy/poolicy.db --policy /etc/poolicy/policy.json --host ${POOLICY_HOST} --port 3000 --channel ${POOLICY_SLACK_CHANNEL} --approvers $POOLICY_SLACK_APPROVERS
+Restart=on-failure
+RestartSec=3
+User=poolicy
+Group=poolicy
+EnvironmentFile=/etc/poolicy/poolicy.env
+Environment=PYTHONPATH=/opt/poolicy PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+WorkingDirectory=/var/lib/poolicy
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadWritePaths=/var/lib/poolicy
+
+[Install]
+WantedBy=multi-user.target

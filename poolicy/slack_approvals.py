@@ -34,6 +34,7 @@ from typing import Any, Callable
 
 from .approvals import Approver, Ticket
 from .policy import format_dkk
+from .serving import CLIENT_TIMEOUT, add_tls_args, enable_tls
 from .sqlite_store import build_proxy
 
 MAX_AGE_SECONDS = 300
@@ -251,7 +252,8 @@ class SlackApprovals:
         return 200, ""
 
 
-def serve(app: SlackApprovals, host: str, port: int, sync_every: float = 3.0) -> None:
+def serve(app: SlackApprovals, host: str, port: int, sync_every: float = 3.0,
+          tls: tuple[str | None, str | None] = (None, None)) -> None:
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             if self.path != "/slack/interactions":
@@ -270,9 +272,11 @@ def serve(app: SlackApprovals, host: str, port: int, sync_every: float = 3.0) ->
         def log_message(self, *args):
             pass
 
+    Handler.timeout = CLIENT_TIMEOUT
     server = HTTPServer((host, port), Handler)
     server.timeout = 1.0
-    print(f"Lytter på http://{host}:{port}/slack/interactions · synkroniserer køen hvert {sync_every:g}. sekund")
+    scheme = "https" if enable_tls(server, *tls) else "http"
+    print(f"Lytter på {scheme}://{host}:{port}/slack/interactions · synkroniserer køen hvert {sync_every:g}. sekund")
     last = 0.0
     while True:
         server.handle_request()
@@ -292,6 +296,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=3000)
     ap.add_argument("--policy")
+    add_tls_args(ap)
     a = ap.parse_args(argv)
     token, secret = os.environ.get("SLACK_BOT_TOKEN"), os.environ.get("SLACK_SIGNING_SECRET")
     if not token or not secret:
@@ -300,7 +305,7 @@ def main(argv: list[str] | None = None) -> int:
     app = SlackApprovals(proxy, cases, SlackApi(token), channel=a.channel, approvers=set(a.approvers),
                          signing_secret=secret)
     try:
-        serve(app, a.host, a.port)
+        serve(app, a.host, a.port, tls=(a.tls_cert, a.tls_key))
     except KeyboardInterrupt:
         pass
     return 0

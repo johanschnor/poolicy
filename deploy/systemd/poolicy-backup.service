@@ -1,0 +1,32 @@
+[Unit]
+Description=poolicy: backup af database og audit-log
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -m poolicy.admin --db /var/lib/poolicy/poolicy.db --policy /etc/poolicy/policy.json backup --out /var/backups/poolicy --keep 14
+User=poolicy
+Group=poolicy
+EnvironmentFile=/etc/poolicy/poolicy.env
+Environment=PYTHONPATH=/opt/poolicy PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+WorkingDirectory=/var/lib/poolicy
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadWritePaths=/var/lib/poolicy /var/backups/poolicy

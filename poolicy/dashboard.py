@@ -26,6 +26,7 @@ from typing import Any
 from .approvals import Approver, Ticket
 from .auth import AuthStore
 from .policy import format_dkk
+from .serving import CLIENT_TIMEOUT, add_tls_args, enable_tls, health
 from .sqlite_store import build_proxy
 
 COOKIE = "poolicy_session"
@@ -221,6 +222,9 @@ def make_handler(app: Dashboard):
 
         def do_GET(self):
             path, _, query = self.path.partition("?")
+            if path == "/healthz":
+                code, body = health(app.proxy.db)
+                return self._send(code, body["status"])
             if path == "/login":
                 return self._send(200, login_page())
             if path != "/":
@@ -276,10 +280,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--port", type=int, default=8766)
     ap.add_argument("--public-url", help="fx https://godkend.firma.dk (standard: http://host:port)")
     ap.add_argument("--policy")
+    add_tls_args(ap)
     a = ap.parse_args(argv)
-    public = a.public_url or f"http://{a.host}:{a.port}"
+    public = a.public_url or f"{'https' if a.tls_cert else 'http'}://{a.host}:{a.port}"
     app = Dashboard(a.db, public_url=public, policy_path=a.policy)
-    server = HTTPServer((a.host, a.port), make_handler(app))
+    handler = make_handler(app)
+    handler.timeout = CLIENT_TIMEOUT
+    server = HTTPServer((a.host, a.port), handler)
+    enable_tls(server, a.tls_cert, a.tls_key)
     print(f"poolicy dashboard: {public}/", flush=True)
     try:
         server.serve_forever()

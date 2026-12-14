@@ -10,6 +10,7 @@ se README ("Proxyen foran Claude Code, Codex m.fl.").
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from pathlib import Path
 from typing import Any, Optional
@@ -43,6 +44,10 @@ CREATE TABLE IF NOT EXISTS cases (
 
 
 def connect(path: str | Path) -> sqlite3.Connection:
+    p = Path(path)
+    if str(path) != ":memory:" and not p.exists():
+        # Ny database oprettes med 0600 uanset umask; SQLite giver -wal og -shm samme rettigheder.
+        os.close(os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
     db = sqlite3.connect(str(path), timeout=10, isolation_level=None)   # autocommit; BEGIN ved behov
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA journal_mode=WAL")

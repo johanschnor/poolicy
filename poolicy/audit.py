@@ -5,6 +5,7 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import json
+import os
 import time
 from pathlib import Path
 from typing import Any
@@ -32,7 +33,9 @@ class AuditLog:
     def append(self, event: str, **data: Any) -> dict[str, Any]:
         if not self.path:
             return self._append(event, data)
-        with self.path.open("a", encoding="utf-8") as f:
+        # Oprettes med 0600: loggen kan indeholde sagsdata, så kun ejeren må læse den (uanset umask).
+        fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as f:
             fcntl.flock(f, fcntl.LOCK_EX)          # én skriver ad gangen; kæden må ikke gaffe
             try:
                 self._reload()
