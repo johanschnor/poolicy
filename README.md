@@ -2,6 +2,8 @@
 
 <!-- mcp-name: io.github.johanschnor/poolicy -->
 
+[![poolicy MCP server – quality and maintenance score on Glama](https://glama.ai/mcp/servers/johanschnor/poolicy/badges/card.svg)](https://glama.ai/mcp/servers/johanschnor/poolicy)
+
 A deterministic barrier between an AI agent, sensitive data and production actions. Python standard library only. Encrypting the database in production also uses the `cryptography` package.
 
 - **[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md):** the agent's code of conduct. Every section points to the code that enforces it.
