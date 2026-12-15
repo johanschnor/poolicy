@@ -1,17 +1,17 @@
-"""Stop-hook til Claude Code: agentens sidste svar holdes op mod sagens fakta, før turen slutter.
+"""Stop hook for Claude Code: the agent's last reply is held up against the case's facts before the turn ends.
 
-check_reply i MCP-serveren virker kun, hvis agenten kalder den. Denne hook kører altid, når Claude Code
-er ved at afslutte en tur. Påstår svaret en refusion, bogføring eller afsendt mail, som ikke er sket,
-blokeres afslutningen, og agenten får besked om at rette svaret. Sker det igen i samme tur, stoppes
-der ikke igen (for at undgå en løkke), men brugeren får en synlig advarsel.
+check_reply in the MCP server only works if the agent calls it. This hook always runs when Claude Code
+is about to end a turn. If the reply claims a refund, booking or sent mail that has not happened, the
+end of the turn is blocked and the agent is told to fix the reply. If it happens again in the same turn,
+the hook does not block again (to avoid a loop), but the user gets a visible warning.
 
-I .claude/settings.json:
+In .claude/settings.json:
 
     {"hooks": {"Stop": [{"hooks": [{"type": "command",
         "command": "python3 -m poolicy.claim_hook --db ~/poolicy-data/poolicy.db --case CASE-1"}]}]}}
 
-Læser kun transskriptets sidste svar og poolicys database. Teksten logges ikke, kun resultatet.
-Kun stdlib. Andre klienter (fx Codex) kan bruge check_reply eller kalde check_text() selv.
+Reads only the transcript's last reply and poolicy's database. The text is not logged, only the result.
+Stdlib only. Other clients (e.g. Codex) can use check_reply or call check() themselves.
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ from .claims import check
 
 
 def last_assistant_text(transcript_path: str) -> str:
-    """Teksten i den seneste assistent-besked i Claude Codes transskript (JSONL)."""
+    """The text of the latest assistant message in Claude Code's transcript (JSONL)."""
     text = ""
     try:
         lines = Path(transcript_path).expanduser().read_text(encoding="utf-8").splitlines()
@@ -54,16 +54,15 @@ def decide(result: dict[str, Any], already_retried: bool) -> dict[str, Any] | No
     reason = (f"poolicy: {result['message']} Facts: executed={result['facts']['executed'] or 'nothing'}, "
               f"pending={result['facts']['pending'] or 'nothing'}. {result['honest_status']}")
     if already_retried:
-        return {"systemMessage": "Advarsel fra poolicy: svaret ovenfor påstår noget, der ikke er sket. " + reason}
+        return {"systemMessage": "Warning from poolicy: the reply above claims something that has not happened. " + reason}
     return {"decision": "block", "reason": reason}
 
 
 def main(argv: list[str] | None = None, stdin=sys.stdin, stdout=sys.stdout) -> int:
-    ap = argparse.ArgumentParser(description="poolicy Stop-hook: tjek agentens svar for falske påstande")
+    ap = argparse.ArgumentParser(description="poolicy Stop hook: check the agent's reply for false claims")
     ap.add_argument("--db", required=True)
     ap.add_argument("--case", required=True)
     ap.add_argument("--audit")
-    ap.add_argument("--lang", default="da", choices=["da", "en"])
     a = ap.parse_args(argv)
     try:
         event = json.load(stdin)
@@ -75,7 +74,7 @@ def main(argv: list[str] | None = None, stdin=sys.stdin, stdout=sys.stdout) -> i
     from .sqlite_store import build_proxy
     proxy, cases = build_proxy(str(Path(a.db).expanduser()), audit_path=a.audit)
     try:
-        out = decide(check(proxy, SimpleNamespace(case_id=a.case), text, lang=a.lang),
+        out = decide(check(proxy, SimpleNamespace(case_id=a.case), text),
                      bool(event.get("stop_hook_active")))
     finally:
         proxy.db.close()

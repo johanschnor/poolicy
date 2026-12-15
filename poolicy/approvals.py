@@ -1,4 +1,4 @@
-"""Godkendelseskø til gråzoner (§11). Selve godkendelsen og genevalueringen sker i proxyen."""
+"""Approval queue for grey zones (§11). The approval itself and the re-evaluation happen in the proxy."""
 
 from __future__ import annotations
 
@@ -20,15 +20,15 @@ class Ticket:
     id: str
     case_id: str
     idempotency_key: str
-    args: dict[str, Any]          # opløste værdier, kun til udførelse
-    plan: dict[str, Any]          # rå værdier, kun vist for mennesker
+    args: dict[str, Any]          # resolved values, for execution only
+    plan: dict[str, Any]          # raw values, shown to humans only
     requested_by: str
     created_at: float
     expires_at: float
     status: TicketStatus = "pending"
     decided_by: str | None = None
     result: dict[str, Any] = field(default_factory=dict)
-    approvals: list[str] = field(default_factory=list)   # godkendere indtil nu (fire øjne)
+    approvals: list[str] = field(default_factory=list)   # approvers so far (four eyes)
 
 
 class ApprovalQueue:
@@ -60,10 +60,10 @@ class ApprovalQueue:
         return None
 
     def update(self, ticket: Ticket) -> None:
-        """Gem en ændret sag. I hukommelsen er objektet allerede opdateret."""
+        """Save a changed ticket. In memory the object is already updated."""
 
     def add_approval(self, ticket: Ticket, approver_id: str) -> bool:
-        """Tilføj en godkendelse, hvis ingen andre har ændret sagen imens."""
+        """Add an approval if nobody else has changed the ticket in the meantime."""
         current = self._tickets.get(ticket.id)
         if current is None or current.status != "pending" or current.approvals != ticket.approvals:
             return False

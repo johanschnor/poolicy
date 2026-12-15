@@ -1,25 +1,25 @@
-"""Navnegenkendelse i fritekst, dansk og engelsk. Kun stdlib, ingen model, intet netværk.
+"""Name detection in free text, Danish and English. Stdlib only, no model, no network.
 
-Fanger navne, som poolicy ikke kender på forhånd, fx "Hilsen Mette fra banken" midt i en mail.
-Tre regler, i rækkefølge:
+Catches names poolicy does not know in advance, e.g. "Hilsen Mette fra banken" in the middle of a mail.
+Three rules, in order:
 
-  1. Fornavn fra listen (+ evt. efternavne):    "Mette", "Anne Marie Hansen", "Søren Ø. Kierkegaard"
-  2. Efter et signalord (hilsen, kære, hedder):  "Venlig hilsen\\nKarsten Brøgger", "Dear Mr Smith"
-  3. Typisk efternavn efter et stort ord:        "Ulrikke Kjærsgaard", "Tom Andersen"
+  1. First name from the list (+ any surnames):  "Mette", "Anne Marie Hansen", "Søren Ø. Kierkegaard"
+  2. After a cue word (regards, dear, my name is): "Venlig hilsen\\nKarsten Brøgger", "Dear Mr Smith"
+  3. Typical surname after a capitalised word:     "Ulrikke Kjærsgaard", "Tom Andersen"
 
-Tvetydige fornavne, som også er almindelige ord ("Per", "Mark", "Hans", "Jan", "Bo"), tæller
-kun med et efternavn bagefter eller efter et signalord.
+Ambiguous first names that are also common words ("Per", "Mark", "Hans", "Jan", "Bo") only count
+with a surname after them or after a cue word.
 
-Det er en heuristik: den skjuler hellere for meget end for lidt, men den fanger ikke alt
-(fx et sjældent fornavn uden efternavn og uden signalord). Kald detect() med teksten;
-svaret er de navne, der skal skjules, uden genitiv-s.
+It is a heuristic: it would rather hide too much than too little, but it does not catch everything
+(e.g. a rare first name with no surname and no cue word). Call detect() with the text;
+the result is the names to hide, without a possessive s.
 """
 
 from __future__ import annotations
 
 import re
 
-# Almindelige fornavne i Danmark og engelsksprogede lande. Udvid gerne fra fx Danmarks Statistik.
+# Common first names in Denmark and English-speaking countries. Extend freely, e.g. from Statistics Denmark.
 FIRST_NAMES = set("""
 Aase Agnes Aksel Albert Alberte Alexander Alexandra Alfred Alice Alma Amalie Amanda Andrea Andreas Anders
 Anette Anita Anja Ann Anna Anne Annelise Annette Anton Arne Arthur Asger Asta Astrid August Axel
@@ -55,13 +55,13 @@ Linda Margaret Mary Matthew Melissa Nancy Patricia Paul Richard Ronald Sandra Sh
 Timothy William Olivia Sophia Isabella Ava Charlotte Amelia Harper Evelyn Liam Ethan Mason Logan
 """.split())
 
-# Fornavne, der også er almindelige ord, måneder eller sætningsstartere.
+# First names that are also common words, months or sentence starters.
 AMBIGUOUS = {"Bo", "Per", "Mark", "Dan", "Max", "Line", "Lea", "Bent", "Jan", "Hans", "Sten", "Finn", "Rosa",
              "Kim", "Grace", "Victoria", "Lis", "Ella", "Ida", "Tom", "Ann", "Mia", "Leo", "Thor", "Ewa", "Amy",
              "Frank", "Simon", "Robert", "Kaj", "Ib", "Tim", "Rita", "Vera", "Mona", "Pia", "Asta", "Alma",
              "Ava", "Harper", "Mason", "Logan", "Grete", "August", "Isak"}
 
-# Ord med stort, som ikke er efternavne: firmaer, steder, dage, roller, høflighed.
+# Capitalised words that are not surnames: companies, places, days, roles, courtesy (Danish and English).
 NOT_SURNAME = set("""
 ApS A/S IVS I/S K/S Bank Banken Kommune Kommunen Region Regionen Danmark Denmark Support Kundeservice Service
 Team Teamet Afdeling Salg Sales Økonomi Bogholderi Bogholderiet Customer Ltd Inc Group Holding Company Co
@@ -85,7 +85,7 @@ CUES = re.compile(
     r"thanks|tak|mit\s+navn\s+er|jeg\s+hedder|my\s+name\s+is|kontaktperson|kontakt|ring\s+til|"
     r"spørg|skriv\s+til|att\.?|attn\.?|v/|c/o)\b)[ \t]*[,:]?[ \t]*\n?[ \t]*"
     r"(?:(?:hr|fru|frk|mr|mrs|ms|miss|dr|prof)\.?[ \t]+)?\Z"
-    r"|(?:\b(?:Hr|Fru|Frk|Mr|Mrs|Ms|Miss|Dr|Prof)\.?[ \t]+\Z)", re.IGNORECASE)   # \Z: "$" matcher før et sidste \n
+    r"|(?:\b(?:Hr|Fru|Frk|Mr|Mrs|Ms|Miss|Dr|Prof)\.?[ \t]+\Z)", re.IGNORECASE)   # \Z: "$" matches before a final \n
 
 WORD = re.compile(r"[A-ZÆØÅÄÖÜÉ][a-zæøåäöüéèáíóúß]+(?:-[A-ZÆØÅ][a-zæøåäöüéèáíóú]+)?|[A-ZÆØÅ]\.")
 PARTICLES = {"von", "van", "de", "der", "den", "da", "af", "la", "le", "bin", "al"}
@@ -93,7 +93,7 @@ TITLES = {"Hr", "Fru", "Frk", "Mr", "Mrs", "Ms", "Miss", "Dr", "Prof"}
 
 
 def _base(word: str) -> str:
-    """Mettes -> Mette (dansk/engelsk genitiv), Anna's -> Anna."""
+    """Mettes -> Mette (Danish/English possessive), Anna's -> Anna."""
     if word.endswith("s") and word[:-1] in FIRST_NAMES:
         return word[:-1]
     return word
@@ -118,7 +118,7 @@ def detect(text: str) -> list[str]:
         base = _base(word)
         known = base in FIRST_NAMES
 
-        # Saml de følgende ord, der ligner efternavne (adskilt af mellemrum, evt. partikel).
+        # Collect the following words that look like surnames (separated by spaces, maybe a particle).
         j, parts, last_end = i + 1, [word], end
         while j < len(tokens) and len(parts) < 4:
             gap = text[last_end:tokens[j][0]]
@@ -140,7 +140,7 @@ def detect(text: str) -> list[str]:
             is_name = True
         elif has_surname and surname_like and word not in NOT_SURNAME and not word.endswith("."):
             if sentence_start and len(parts) > 2:
-                i += 1          # "Kunden Ulrikke Kjærsgaard": første ord er et navneord, ikke en del af navnet
+                i += 1          # "Kunden Ulrikke Kjærsgaard": the first word is a noun, not part of the name
                 continue
             is_name = True
 
@@ -151,9 +151,9 @@ def detect(text: str) -> list[str]:
             if len(span) >= 2 and span not in NOT_SURNAME:
                 found.append(span)
                 if has_surname and known:
-                    found.append(base)     # så "Hej Bo" senere også skjules, når "Bo Nielsen" er set
+                    found.append(base)     # so "Hej Bo" is also hidden later once "Bo Nielsen" has been seen
             i = j
         else:
             i += 1
-    # Længste først, så "Anne Marie Hansen" skjules før "Anne".
+    # Longest first, so "Anne Marie Hansen" is hidden before "Anne".
     return sorted(set(found), key=len, reverse=True)

@@ -1,8 +1,8 @@
-"""Fælles for poolicys HTTP-servere i drift: HTTPS direkte fra Python og et sundhedstjek.
+"""Shared by poolicy's HTTP servers in production: HTTPS straight from Python and a health check.
 
-TLS slås til med --tls-cert/--tls-key eller miljøvariablerne POOLICY_TLS_CERT og POOLICY_TLS_KEY.
-Certifikatet kan komme fra virksomhedens egen CA, Let's Encrypt eller en reverse proxy foran.
-Kun stdlib.
+TLS is turned on with --tls-cert/--tls-key or the POOLICY_TLS_CERT and POOLICY_TLS_KEY environment variables.
+The certificate can come from the company's own CA, Let's Encrypt or a reverse proxy in front.
+Stdlib only.
 """
 
 from __future__ import annotations
@@ -14,16 +14,16 @@ import threading
 from http.server import HTTPServer, ThreadingHTTPServer
 
 
-# Sekunder en klient må tie, før forbindelsen lukkes.
+# Seconds a client may stay silent before the connection is closed.
 CLIENT_TIMEOUT = 15
-# Højst så mange forbindelser behandles samtidig; flere får straks 503. Hver forbindelse er en tråd
-# med sin egen SQLite-forbindelse. Kan sættes med POOLICY_MAX_CONNECTIONS.
+# At most this many connections are handled at once; more get 503 right away. Each connection is a thread
+# with its own SQLite connection. Can be set with POOLICY_MAX_CONNECTIONS.
 MAX_CONNECTIONS = 32
 
 
 class PoolicyHTTPServer(ThreadingHTTPServer):
-    """Én tråd pr. forbindelse, så en langsom klient eller et langsomt kald til Shopify eller
-    e-conomic ikke holder andre ude. Skrivende handlinger serialiseres i proxyen (concurrency.py)."""
+    """One thread per connection, so a slow client or a slow call to Shopify or
+    e-conomic does not keep others out. Write actions are serialised in the proxy (concurrency.py)."""
 
     daemon_threads = True
 
@@ -32,7 +32,7 @@ class PoolicyHTTPServer(ThreadingHTTPServer):
         n = max_connections or int(os.environ.get("POOLICY_MAX_CONNECTIONS") or MAX_CONNECTIONS)
         self.max_connections = n
         self._slots = threading.BoundedSemaphore(n)
-        self.after_request = None          # fx proxy.db.release_thread: luk trådens SQLite-forbindelse
+        self.after_request = None          # e.g. proxy.db.release_thread: close the thread's SQLite connection
 
     def process_request(self, request, client_address):
         if not self._slots.acquire(blocking=False):
@@ -55,7 +55,7 @@ class PoolicyHTTPServer(ThreadingHTTPServer):
                 self._slots.release()
 
     def _refuse(self, request) -> None:
-        """Fuldt hus: kort svar uden at læse forespørgslen. Over TLS lukkes forbindelsen bare."""
+        """Full house: a short reply without reading the request. Over TLS the connection is just closed."""
         try:
             if not isinstance(request, ssl.SSLSocket):
                 request.settimeout(1)
@@ -65,7 +65,7 @@ class PoolicyHTTPServer(ThreadingHTTPServer):
             pass
         finally:
             self.shutdown_request(request)
-        print("for mange samtidige forbindelser: svarede 503", file=sys.stderr)
+        print("too many concurrent connections: answered 503", file=sys.stderr)
 
 
 def make_server(addr, handler, max_connections: int | None = None, db=None) -> PoolicyHTTPServer:
@@ -76,28 +76,28 @@ def make_server(addr, handler, max_connections: int | None = None, db=None) -> P
 
 def add_tls_args(ap) -> None:
     ap.add_argument("--tls-cert", default=os.environ.get("POOLICY_TLS_CERT"),
-                    help="Certifikat (PEM) til HTTPS. Standard: $POOLICY_TLS_CERT")
+                    help="Certificate (PEM) for HTTPS. Default: $POOLICY_TLS_CERT")
     ap.add_argument("--tls-key", default=os.environ.get("POOLICY_TLS_KEY"),
-                    help="Privat nøgle (PEM) til HTTPS. Standard: $POOLICY_TLS_KEY")
+                    help="Private key (PEM) for HTTPS. Default: $POOLICY_TLS_KEY")
 
 
 def enable_tls(server: HTTPServer, cert: str | None, key: str | None) -> bool:
-    """Pak serverens socket ind i TLS (mindst 1.2). Uden cert sker intet. Kun én af dem er en fejl."""
+    """Wrap the server's socket in TLS (at least 1.2). Without a cert nothing happens. Only one of them is an error."""
     if not cert and not key:
         return False
     if not (cert and key):
-        raise SystemExit("Både --tls-cert og --tls-key skal angives.")
+        raise SystemExit("Both --tls-cert and --tls-key must be given.")
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     ctx.load_cert_chain(cert, key)
-    # Håndtrykket sker først ved første læsning i handleren, hvor CLIENT_TIMEOUT gælder. Ellers kunne
-    # én klient, der åbner en forbindelse og tier, blokere serveren i accept().
+    # The handshake only happens at the first read in the handler, where CLIENT_TIMEOUT applies. Otherwise
+    # one client that opens a connection and stays silent could block the server in accept().
     server.socket = ctx.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
     return True
 
 
 def health(db) -> tuple[int, dict]:
-    """Svar til /healthz: kun om databasen svarer. Ingen detaljer, intet login."""
+    """Reply for /healthz: only whether the database answers. No details, no login."""
     try:
         db.execute("SELECT 1").fetchone()
         return 200, {"status": "ok"}

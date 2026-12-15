@@ -1,15 +1,15 @@
-"""Fælles lag for forbindelser til virksomhedens systemer.
+"""Shared layer for connectors to the company's systems.
 
-En forbindelse (connector) beskriver sine værktøjer og gør tre ting:
-  * register_case: registrerer kendte følsomme værdier i sagens vault, før agenten ser noget.
-  * call:          udfører et læseværktøj og returnerer rå data. Proxyen slører svaret.
-  * plan/execute:  for skriveværktøjer: et dry-run (Decision) og den egentlige udførelse.
+A connector describes its tools and does three things:
+  * register_case: registers known sensitive values in the case's vault before the agent sees anything.
+  * call:          runs a read tool and returns raw data. The proxy redacts the reply.
+  * plan/execute:  for write tools: a dry run (Decision) and the actual execution.
 
-Proxyen står for alt det fælles: allowlist i policy.json, tokens, sagens grænser,
-idempotens, godkendelseskø, mistanke, loft over skrivehandlinger, sløring og audit.
-En forbindelse kan derfor aldrig selv beslutte at springe en regel over.
+The proxy handles everything shared: the allowlist in policy.json, tokens, the case's limits,
+idempotency, the approval queue, suspicion, the cap on write actions, redaction and audit.
+A connector can therefore never decide on its own to skip a rule.
 
-Hemmeligheder (adgangskoder, API-nøgler) læses fra miljøvariabler, aldrig fra filer agenten kan se.
+Secrets (passwords, API keys) are read from environment variables, never from files the agent can see.
 """
 
 from __future__ import annotations
@@ -33,11 +33,11 @@ class Tool:
 
 
 class ScopeError(Exception):
-    """Kaldet rækker uden for sagens grænser. Bliver til en blokering med koden OUT_OF_SCOPE."""
+    """The call reaches outside the case's limits. Becomes a block with the code OUT_OF_SCOPE."""
 
 
 class ConnectorError(Exception):
-    """Forventet fejl fra et system (fx ikke fundet). Bliver til en blokering med en kode."""
+    """An expected error from a system (e.g. not found). Becomes a block with a code."""
 
     def __init__(self, code: str, message: str):
         super().__init__(message)
@@ -53,16 +53,16 @@ class Connector:
         return list(self.tools_)
 
     def register_case(self, case) -> None:
-        """Registrér kendte følsomme værdier for sagen. Standard: ingenting."""
+        """Register known sensitive values for the case. Default: nothing."""
 
     def call(self, case, tool: str, args: dict[str, Any]) -> dict[str, Any]:
-        raise ConnectorError("UNKNOWN_TOOL", f"{self.name} har ikke værktøjet {tool}.")
+        raise ConnectorError("UNKNOWN_TOOL", f"{self.name} does not have the tool {tool}.")
 
     def plan(self, case, tool: str, args: dict[str, Any]) -> Decision:
-        raise ConnectorError("UNKNOWN_TOOL", f"{self.name} kan ikke skrive med {tool}.")
+        raise ConnectorError("UNKNOWN_TOOL", f"{self.name} cannot write with {tool}.")
 
     def execute(self, case, tool: str, args: dict[str, Any], idempotency_key: str) -> dict[str, Any]:
-        raise ConnectorError("UNKNOWN_TOOL", f"{self.name} kan ikke udføre {tool}.")
+        raise ConnectorError("UNKNOWN_TOOL", f"{self.name} cannot execute {tool}.")
 
 
 def scope(case, key: str) -> list[str]:
@@ -72,17 +72,17 @@ def scope(case, key: str) -> list[str]:
 def require_scope(case, key: str, value: Any) -> None:
     allowed = scope(case, key)
     if str(value) not in allowed:
-        raise ScopeError(f"{key}={value} hører ikke til sagen. Tilladt: {allowed or 'intet'}.")
+        raise ScopeError(f"{key}={value} does not belong to the case. Allowed: {allowed or 'nothing'}.")
 
 
 def secret(env_name: str | None, what: str) -> str:
     v = os.environ.get(env_name or "")
     if not v:
-        raise RuntimeError(f"{what}: miljøvariablen {env_name} er ikke sat.")
+        raise RuntimeError(f"{what}: the environment variable {env_name} is not set.")
     return v
 
 
 def require(args: dict[str, Any], *names: str) -> None:
     missing = [n for n in names if args.get(n) in (None, "")]
     if missing:
-        raise ConnectorError("MISSING_FIELD", f"Mangler felt(er): {', '.join(missing)}.")
+        raise ConnectorError("MISSING_FIELD", f"Missing field(s): {', '.join(missing)}.")

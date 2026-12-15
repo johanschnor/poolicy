@@ -1,17 +1,17 @@
-"""Kryptering af følsomme felter i databasen (AES-256-GCM).
+"""Encryption of sensitive fields in the database (AES-256-GCM).
 
-Det, der krypteres: kundenavn, mail og betalingsmetode på ordrer, kundens besked og omfang på sager,
-og alt indhold i godkendelseskøen og kvitteringerne (de rigtige værdier bag tokens). Id'er, beløb og
-status forbliver læsbare, så opslag og grænser virker uden nøglen.
+What is encrypted: customer name, email and payment method on orders, the customer's message and scopes on cases,
+and all content in the approval queue and receipts (the real values behind tokens). IDs, amounts and
+status stay readable, so lookups and limits work without the key.
 
-Nøglen står i POOLICY_DB_KEY (32 tilfældige bytes i base64), som lægges i /etc/poolicy/poolicy.env,
-adskilt fra databasen og backupperne. En stjålet database eller backup kan derfor ikke læses alene.
-Tidligere nøgler kan stå i POOLICY_DB_OLD_KEYS (adskilt af mellemrum), så de kan læses, indtil
-`admin encrypt-db` har krypteret alt igen med den nye nøgle.
+The key is in POOLICY_DB_KEY (32 random bytes in base64), which goes in /etc/poolicy/poolicy.env,
+apart from the database and the backups. A stolen database or backup therefore cannot be read on its own.
+Earlier keys can be in POOLICY_DB_OLD_KEYS (separated by spaces), so they can be read until
+`admin encrypt-db` has encrypted everything again with the new key.
 
-Hvert felt bindes til sin tabel og kolonne (associated data), så en værdi ikke kan flyttes til et
-andet felt uden at blive opdaget. Kræver pakken cryptography (Debian/Ubuntu: python3-cryptography),
-men kun når en nøgle er sat.
+Every field is bound to its table and column (associated data), so a value cannot be moved to
+another field without being detected. Needs the cryptography package (Debian/Ubuntu: python3-cryptography),
+but only when a key is set.
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ from typing import Mapping
 
 PREFIX = "enc1:"
 
-# (tabel, kolonne, primærnøgle) for de felter, der krypteres.
+# (table, column, primary key) for the fields that are encrypted.
 ENCRYPTED_COLUMNS = [
     ("orders", "customer_name", "order_id"),
     ("orders", "customer_email", "order_id"),
@@ -52,7 +52,7 @@ def _parse_key(text: str) -> bytes:
     except ValueError:
         key = b""
     if len(key) != 32:
-        raise CipherError("POOLICY_DB_KEY skal være 32 bytes i base64. Lav en ny med: admin gen-key")
+        raise CipherError("POOLICY_DB_KEY must be 32 bytes in base64. Make a new one with: admin gen-key")
     return key
 
 
@@ -61,19 +61,19 @@ def _kid(key: bytes) -> str:
 
 
 class FieldCipher:
-    """Uden nøgle sendes værdier uændret igennem, men krypterede værdier kan ikke læses (fejl, ikke tavshed)."""
+    """Without a key values pass through unchanged, but encrypted values cannot be read (an error, not silence)."""
 
     def __init__(self, key: bytes | None = None, old_keys: list[bytes] | tuple = ()):
         self._aead: dict[str, object] = {}
         self.kid: str | None = None
         if key is None:
             if old_keys:
-                raise CipherError("POOLICY_DB_OLD_KEYS er sat, men POOLICY_DB_KEY mangler.")
+                raise CipherError("POOLICY_DB_OLD_KEYS is set, but POOLICY_DB_KEY is missing.")
             return
         try:
             from cryptography.hazmat.primitives.ciphers.aead import AESGCM
         except ImportError:
-            raise CipherError("Kryptering kræver pakken cryptography. Debian/Ubuntu: "
+            raise CipherError("Encryption needs the cryptography package. Debian/Ubuntu: "
                               "sudo apt install python3-cryptography") from None
         self.kid = _kid(key)
         for k in [key, *old_keys]:
@@ -92,21 +92,21 @@ class FieldCipher:
 
     def dec(self, value: str, aad: str) -> str:
         if not isinstance(value, str) or not value.startswith(PREFIX):
-            return value                    # ikke krypteret endnu (fra før kryptering blev slået til)
+            return value                    # not encrypted yet (from before encryption was turned on)
         if self.kid is None:
-            raise CipherError("Databasen er krypteret, men POOLICY_DB_KEY mangler i miljøet.")
+            raise CipherError("The database is encrypted, but POOLICY_DB_KEY is missing from the environment.")
         kid, _, data = value[len(PREFIX):].partition(":")
         aead = self._aead.get(kid)
         if aead is None:
-            raise CipherError(f"Ukendt nøgle ({kid}). Læg den gamle nøgle i POOLICY_DB_OLD_KEYS.")
+            raise CipherError(f"Unknown key ({kid}). Put the old key in POOLICY_DB_OLD_KEYS.")
         raw = base64.urlsafe_b64decode(data.encode())
         try:
             return aead.decrypt(raw[:12], raw[12:], aad.encode()).decode("utf-8")  # type: ignore[attr-defined]
         except Exception:
-            raise CipherError(f"Et krypteret felt ({aad}) er ændret eller hører ikke til her.") from None
+            raise CipherError(f"An encrypted field ({aad}) has been changed or does not belong here.") from None
 
     def needs_rewrite(self, value: str) -> bool:
-        """Sand, hvis værdien er ukrypteret eller krypteret med en gammel nøgle."""
+        """True if the value is unencrypted or encrypted with an old key."""
         if not isinstance(value, str) or not self.enabled:
             return False
         return not value.startswith(f"{PREFIX}{self.kid}:")
@@ -119,9 +119,9 @@ def from_env(env: Mapping[str, str] = os.environ) -> FieldCipher:
 
 
 def rewrite_all(db, cipher: FieldCipher) -> int:
-    """Kryptér alle følsomme felter med den aktuelle nøgle. Returnerer antal ændrede felter."""
+    """Encrypt every sensitive field with the current key. Returns the number of changed fields."""
     if not cipher.enabled:
-        raise CipherError("POOLICY_DB_KEY mangler.")
+        raise CipherError("POOLICY_DB_KEY is missing.")
     changed = 0
     db.execute("BEGIN IMMEDIATE")
     try:
@@ -136,7 +136,7 @@ def rewrite_all(db, cipher: FieldCipher) -> int:
     except BaseException:
         db.execute("ROLLBACK")
         raise
-    # Fjern de gamle ukrypterede sider fra filen og WAL-loggen.
+    # Remove the old unencrypted pages from the file and the WAL log.
     db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     db.execute("VACUUM")
     db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
@@ -144,16 +144,16 @@ def rewrite_all(db, cipher: FieldCipher) -> int:
 
 
 def check_startup(db, cipher: FieldCipher) -> None:
-    """Stop med det samme, hvis databasen er krypteret, men nøglen mangler, i stedet for at fejle midt i en sag."""
+    """Stop right away if the database is encrypted but the key is missing, instead of failing in the middle of a case."""
     if cipher.enabled:
         return
     for table, col, _ in ENCRYPTED_COLUMNS:
         if db.execute(f"SELECT 1 FROM {table} WHERE {col} LIKE ? LIMIT 1", (PREFIX + "%",)).fetchone():
-            raise CipherError("Databasen er krypteret, men POOLICY_DB_KEY mangler i miljøet.")
+            raise CipherError("The database is encrypted, but POOLICY_DB_KEY is missing from the environment.")
 
 
 def status(db, cipher: FieldCipher) -> dict[str, int]:
-    """Antal felter, der er ukrypterede og krypterede med en gammel nøgle."""
+    """Number of fields that are unencrypted and encrypted with an old key."""
     plain = old = 0
     for table, col, _ in ENCRYPTED_COLUMNS:
         for (v,) in db.execute(f"SELECT {col} FROM {table}"):

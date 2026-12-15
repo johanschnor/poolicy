@@ -1,5 +1,5 @@
 [Unit]
-Description=poolicy: godkendelser i Slack (valgfri)
+Description=poolicy: approvals in Slack (optional)
 After=network-online.target
 Wants=network-online.target
 

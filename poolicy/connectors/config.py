@@ -1,11 +1,11 @@
-"""Opsætning af forbindelser: én JSON-fil, delt af alle poolicy-processer.
+"""Connector setup: one JSON file, shared by all poolicy processes.
 
-Filen findes (i denne rækkefølge) via --config, miljøvariablen POOLICY_CONFIG eller
-<database>.config.json ved siden af databasen. Findes ingen, kører poolicy uden forbindelser.
+The file is found (in this order) via --config, the POOLICY_CONFIG environment variable or
+<database>.config.json next to the database. If none exists, poolicy runs without connectors.
 
-Filen indeholder adresser og regler, aldrig hemmeligheder: de læses fra de navngivne
-miljøvariabler. Et værktøj er kun synligt for agenten, hvis det både er sat op her og
-tilladt i policy.json. Se poolicy.config.example.json.
+The file holds addresses and rules, never secrets: those are read from the named
+environment variables. A tool is only visible to the agent if it is both set up here and
+allowed in policy.json. See poolicy.config.example.json.
 """
 
 from __future__ import annotations
@@ -57,5 +57,5 @@ def load_config(db_path, config_path=None) -> Config:
             from .economic import EconomicConnector
             connectors.append(EconomicConnector.from_config(conf))
         else:
-            raise ValueError(f"Ukendt forbindelse i {path}: {name}")
+            raise ValueError(f"Unknown connector in {path}: {name}")
     return Config(path, tuple(connectors), shopify, raw)

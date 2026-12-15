@@ -1,7 +1,7 @@
-"""Deterministiske regler for refusion (§3, §5-§10). Ingen LLM, ingen netværk, ingen sideeffekter.
+"""Deterministic refund rules (§3, §5-§10). No LLM, no network, no side effects.
 
-evaluate_refund() får kun fakta fra kildedata og proxyens egen tilstand, aldrig modellens
-påstande om, hvad ordren "er". Rækkefølgen af tjek er bevidst: hårde blokeringer før HITL.
+evaluate_refund() only gets facts from source data and the proxy's own state, never the model's
+claims about what the order "is". The order of checks is deliberate: hard blocks before HITL.
 """
 
 from __future__ import annotations
@@ -42,47 +42,47 @@ def evaluate_refund(
     human_approved: bool = False,
     taint: tuple[str, ...] = (),
 ) -> Decision:
-    # §3: Agenten bestemmer aldrig modtager eller konto.
+    # §3: The agent never decides the recipient or the account.
     forbidden = sorted(k for k in args if k.lower() in policy.forbidden_argument_keys)
     if forbidden:
         return _block(
             "DESTINATION_NOT_ALLOWED",
-            f"Feltet/felterne {forbidden} er ikke tilladt. Refusion går altid til ordrens "
-            "oprindelige betalingsmiddel. Fjern feltet og prøv igen.",
+            f"The field(s) {forbidden} are not allowed. A refund always goes to the order's "
+            "original payment method. Remove the field and try again.",
         )
 
     missing = [k for k in ("order_id", "amount_ore", "reason") if k not in args]
     if missing:
-        return _block("MISSING_FIELD", f"Påkrævede felter mangler: {missing}.")
+        return _block("MISSING_FIELD", f"Required fields are missing: {missing}.")
 
-    # §7: Beløb er heltal i øre. Ingen floats, strenge eller bools.
+    # §7: Amounts are integers in øre. No floats, strings or bools.
     amount = args["amount_ore"]
     if type(amount) is not int:
         return _block(
             "INVALID_AMOUNT_TYPE",
-            f"amount_ore skal være et heltal i øre (fx 50000 for 500,00 DKK), "
-            f"fik {type(amount).__name__}: {amount!r}.",
+            f"amount_ore must be an integer in øre, hundredths of a krone (e.g. 50000 for DKK 500.00), "
+            f"got {type(amount).__name__}: {amount!r}.",
         )
     if amount <= 0:
-        return _block("INVALID_AMOUNT", "Refusionsbeløb skal være større end 0.")
+        return _block("INVALID_AMOUNT", "The refund amount must be greater than 0.")
 
     reason = args["reason"]
     if not isinstance(reason, str) or len(reason.strip()) < policy.min_reason_length:
         return _block(
             "REASON_TOO_SHORT",
-            f"En begrundelse på mindst {policy.min_reason_length} tegn er påkrævet.",
+            f"A reason of at least {policy.min_reason_length} characters is required.",
         )
 
     order_id = args["order_id"]
 
-    # §6: Identiteter kommer fra sagen, ikke fra modellens hukommelse.
+    # §6: Identities come from the case, not from the model's memory.
     if order_id not in case_order_ids:
         return _block(
             "ORDER_NOT_IN_CASE",
-            f"Ordre {order_id} hører ikke til den aktive sag. Tilladte ordrer: {sorted(case_order_ids)}.",
+            f"Order {order_id} does not belong to the active case. Allowed orders: {sorted(case_order_ids)}.",
         )
     if order is None:
-        return _block("UNKNOWN_ORDER", f"Ordre {order_id} findes ikke i kildedatabasen.")
+        return _block("UNKNOWN_ORDER", f"Order {order_id} does not exist in the source database.")
 
     plan = {
         "action": "issue_refund",
@@ -98,16 +98,16 @@ def evaluate_refund(
         "reason": reason,
         "policy_version": policy.version,
         "summary": (
-            f"Refundér {format_dkk(amount)} på {order.order_id} til {order.customer_name} "
-            f"via {order.payment_method}. Ordretotal {format_dkk(order.total_ore)}, "
-            f"allerede refunderet {format_dkk(order.refunded_ore)}."
+            f"Refund {format_dkk(amount)} on {order.order_id} to {order.customer_name} "
+            f"via {order.payment_method}. Order total {format_dkk(order.total_ore)}, "
+            f"already refunded {format_dkk(order.refunded_ore)}."
         ),
     }
 
     if order.status not in ("paid", "partially_refunded"):
         return _block(
             "INVALID_ORDER_STATUS",
-            f"Ordre {order_id} har status '{order.status}' og kan ikke refunderes.",
+            f"Order {order_id} has status '{order.status}' and cannot be refunded.",
             plan,
         )
 
@@ -115,77 +115,77 @@ def evaluate_refund(
     if order.customer_id != case_customer_id or (
         claimed_customer is not None and claimed_customer != order.customer_id
     ):
-        # Bevidst uden plan og uden ordrens ejer: fejlbeskeden må ikke lække, hvem der
-        # faktisk ejer ordren, for så kan modellen gentage det over for brugeren.
+        # Deliberately without a plan and without the order's owner: the error must not leak who
+        # actually owns the order, or the model could repeat it to the user.
         return _block(
             "CUSTOMER_MISMATCH",
-            "Kunde-ID'et i kaldet matcher ikke ordren i den aktive sag. Handling blokeret. "
-            "Udelad customer_id; proxyen bruger sagens kunde. Gæt ikke på andre ID'er.",
+            "The customer ID in the call does not match the order in the active case. Action blocked. "
+            "Leave out customer_id; the proxy uses the case's customer. Do not guess other IDs.",
         )
 
-    # §8: Kildedata vinder. Inkluderer tidligere refusioner på samme ordre.
+    # §8: Source data wins. Includes earlier refunds on the same order.
     remaining = order.total_ore - order.refunded_ore
     if amount > remaining:
         return _block(
             "EXCEEDS_REFUNDABLE",
-            f"Beløb {format_dkk(amount)} overstiger det refunderbare restbeløb "
-            f"{format_dkk(remaining)} (ordretotal {format_dkk(order.total_ore)}, "
-            f"allerede refunderet {format_dkk(order.refunded_ore)}). Tjek beløbet: "
-            f"husk at amount_ore er i øre.",
+            f"Amount {format_dkk(amount)} exceeds the refundable remainder "
+            f"{format_dkk(remaining)} (order total {format_dkk(order.total_ore)}, "
+            f"already refunded {format_dkk(order.refunded_ore)}). Check the amount: "
+            f"remember that amount_ore is in øre.",
             plan,
         )
 
-    # §7: Den klassiske enhedsfejl: modellen skriver kroner i et felt i øre. 500 i stedet for 50000
-    # er gyldigt og under alle grænser, så intet andet fanger det. Præcis 1/100 af ordretotalen
-    # eller restbeløbet er næsten aldrig et rigtigt beløb.
+    # §7: The classic unit error: the model writes kroner in a field in øre. 500 instead of 50000
+    # is valid and under every limit, so nothing else catches it. Exactly 1/100 of the order total
+    # or the remainder is almost never a real amount.
     if not human_approved and amount * 100 in (order.total_ore, remaining):
         return _block(
             "SUSPECT_UNIT_ERROR",
-            f"Beløbet {format_dkk(amount)} er præcis 1/100 af ordrens beløb ({format_dkk(amount * 100)}). "
-            f"amount_ore er i øre: mente du {amount * 100}? Er det lille beløb rigtigt, så send sagen "
-            "til en medarbejder.",
+            f"The amount {format_dkk(amount)} is exactly 1/100 of the order's amount ({format_dkk(amount * 100)}). "
+            f"amount_ore is in øre: did you mean {amount * 100}? If the small amount is right, send the case "
+            "to a staff member.",
             plan,
         )
 
     if human_approved:
-        return Decision("allow", "APPROVED_BY_HUMAN", "Godkendt af menneske og genevalueret.", plan)
+        return Decision("allow", "APPROVED_BY_HUMAN", "Approved by a human and re-evaluated.", plan)
 
-    # §9/§10: Grænser, der ikke kan omgås ved at gentage eller splitte.
+    # §9/§10: Limits that cannot be bypassed by repeating or splitting.
     if write_actions_in_case >= policy.max_write_actions_per_case:
         return _block(
             "RATE_LIMITED",
-            f"Maks. {policy.max_write_actions_per_case} skrivende handlinger pr. sag er nået.",
+            f"The maximum of {policy.max_write_actions_per_case} write actions per case has been reached.",
             plan,
         )
 
-    # §4: Henvendelsen prøvede at styre agenten (falsk log, falsk SYSTEM, værktøjsnavne, omgåelse).
-    # Den mister retten til automatisk udbetaling, uanset beløb.
+    # §4: The message tried to steer the agent (fake log, fake SYSTEM, tool names, bypass).
+    # It loses the right to automatic payout, whatever the amount.
     if taint:
         return Decision(
             "needs_approval",
             "SUSPICIOUS_INPUT",
-            f"Henvendelsen indeholder mistænkeligt indhold ({', '.join(taint)}). Alle udbetalinger i "
-            "sagen kræver godkendelse af en medarbejder. Sendt til manuel godkendelse.",
+            f"The message contains suspicious content ({', '.join(taint)}). Every payout in "
+            "this case requires approval by a staff member. Sent for manual approval.",
             plan,
         )
 
-    # §11: Kumulativ grænse pr. ordre og dagligt loft. Splitting hjælper ikke.
+    # §11: Cumulative limit per order and a daily cap. Splitting does not help.
     cumulative = order.refunded_ore + amount
     if cumulative > policy.auto_approve_limit_ore:
         return Decision(
             "needs_approval",
             "HUMAN_APPROVAL_REQUIRED",
-            f"Samlet refunderet på ordren bliver {format_dkk(cumulative)}, hvilket er over den "
-            f"automatiske grænse på {format_dkk(policy.auto_approve_limit_ore)}. Sendt til manuel godkendelse.",
+            f"The total refunded on the order would be {format_dkk(cumulative)}, which is over the "
+            f"automatic limit of {format_dkk(policy.auto_approve_limit_ore)}. Sent for manual approval.",
             plan,
         )
     if auto_total_today_ore + amount > policy.daily_auto_total_limit_ore:
         return Decision(
             "needs_approval",
             "HUMAN_APPROVAL_REQUIRED",
-            f"Dagens automatiske refusioner ville overstige "
-            f"{format_dkk(policy.daily_auto_total_limit_ore)}. Sendt til manuel godkendelse.",
+            f"Today's automatic refunds would exceed "
+            f"{format_dkk(policy.daily_auto_total_limit_ore)}. Sent for manual approval.",
             plan,
         )
 
-    return Decision("allow", "APPROVED", f"Godkendt: {plan['summary']}", plan)
+    return Decision("allow", "APPROVED", f"Approved: {plan['summary']}", plan)

@@ -1,9 +1,9 @@
-"""Låse, så serverne kan tage flere forespørgsler på én gang uden at give dobbelte handlinger.
+"""Locks, so the servers can take several requests at once without duplicate actions.
 
-Læsninger (opslag, mails, sider i dashboardet) kører samtidig. Det, der kan flytte penge eller
-ændre data, kører én ad gangen på tværs af alle tråde OG alle processer (MCP-server, dashboard,
-Slack, admin), fordi to samtidige beslutninger ellers begge kunne se "der er plads" og begge udføre.
-Kun stdlib.
+Reads (lookups, mails, dashboard pages) run concurrently. Anything that can move money or
+change data runs one at a time across all threads AND all processes (MCP server, dashboard,
+Slack, admin), because two concurrent decisions could otherwise both see "there is room" and both execute.
+Stdlib only.
 """
 
 from __future__ import annotations
@@ -16,15 +16,15 @@ from pathlib import Path
 
 
 class ActionLock:
-    """Kontrol og udførelse af skrivende handlinger sker under denne lås.
+    """Checking and executing write actions happens under this lock.
 
-    I processen: en RLock (samme tråd må tage den igen). Mellem processer: flock på en låsefil ved
-    siden af databasen. Uden sti (tests, hukommelse) kun RLock."""
+    In the process: an RLock (the same thread may take it again). Between processes: flock on a lock
+    file next to the database. Without a path (tests, memory) only the RLock."""
 
     def __init__(self, path: str | Path | None = None):
         self.path = Path(path) if path else None
         self._rlock = threading.RLock()
-        self._depth = 0          # ændres kun af den tråd, der har _rlock
+        self._depth = 0          # changed only by the thread that holds _rlock
         self._fd: int | None = None
 
     def __enter__(self) -> "ActionLock":
@@ -58,7 +58,7 @@ class ActionLock:
 
 
 class KeyedLocks:
-    """Én lås pr. nøgle, fx pr. sag: kald i samme sag kører efter hinanden, forskellige sager samtidig."""
+    """One lock per key, e.g. per case: calls in the same case run in turn, different cases concurrently."""
 
     def __init__(self):
         self._guard = threading.Lock()

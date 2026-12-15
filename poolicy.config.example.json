@@ -1,8 +1,8 @@
 {
-  "_kommentar": "Kopiér til <database>.config.json (fx ~/poolicy-data/poolicy.config.json). Hemmeligheder står aldrig her, kun navnene på de miljøvariabler, de læses fra. Slet de forbindelser, du ikke bruger, eller sæt \"enabled\": false.",
+  "_comment": "Copy to <database>.config.json (e.g. ~/poolicy-data/poolicy.config.json). Secrets are never stored here, only the names of the environment variables they are read from. Delete the connectors you do not use, or set \"enabled\": false.",
 
   "shopify": {
-    "shop": "din-butik.myshopify.com",
+    "shop": "your-store.myshopify.com",
     "token_env": "SHOPIFY_ADMIN_TOKEN",
     "currency": "DKK"
   },
@@ -19,7 +19,7 @@
   },
 
   "sql": {
-    "dsn": "sqlite:///kunder.db",
+    "dsn": "sqlite:///customers.db",
     "max_rows": 100,
     "tables": {
       "customers": {

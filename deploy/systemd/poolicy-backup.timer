@@ -1,5 +1,5 @@
 [Unit]
-Description=poolicy: daglig backup
+Description=poolicy: daily backup
 
 [Timer]
 OnCalendar=*-*-* 02:30:00

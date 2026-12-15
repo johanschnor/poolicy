@@ -1,4 +1,4 @@
-"""Lille HTTP-klient til forbindelserne (kun stdlib). Fejlbeskeder indeholder aldrig nøgler."""
+"""Small HTTP client for the connectors (stdlib only). Error messages never contain keys."""
 
 from __future__ import annotations
 

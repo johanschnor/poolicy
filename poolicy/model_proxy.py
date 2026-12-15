@@ -1,28 +1,28 @@
-"""Proxy foran selve model-API'et: personoplysninger bliver skjult, før en prompt forlader huset.
+"""Proxy in front of the model API itself: personal data is hidden before a prompt leaves the building.
 
-MCP-serveren beskytter data, der går gennem poolicys værktøjer. Men et program kan også sende tekst
-direkte til modellen: en indsat mail, et kundenotat, et regneark. Denne proxy står mellem programmet
-og udbyderens API og skjuler navne, e-mails, CPR, kort, adresser og helbredsord i alt, der sendes.
-Svaret fra modellen får de rigtige værdier sat ind igen, så programmet virker som før.
+The MCP server protects data that goes through poolicy's tools. But a program can also send text
+directly to the model: a pasted mail, a customer note, a spreadsheet. This proxy sits between the program
+and the provider's API and hides names, emails, CPR numbers, cards, addresses and health terms in everything sent.
+The model's reply gets the real values put back, so the program works as before.
 
     python3 -m poolicy.model_proxy --upstream https://api.example-llm.com --port 8767
 
-Programmet peges på http://127.0.0.1:8767 i stedet for udbyderen (de fleste SDK'er har en base-URL,
-fx ANTHROPIC_BASE_URL eller OPENAI_BASE_URL). API-nøglen sendes videre uændret og logges aldrig.
+Point the program at http://127.0.0.1:8767 instead of the provider (most SDKs have a base URL,
+e.g. ANTHROPIC_BASE_URL or OPENAI_BASE_URL). The API key is passed on unchanged and never logged.
 
-Udbyderneutral: proxyen kender ikke nogen udbyders format. Den går hele JSON-kroppen igennem og
-skjuler tekst i alle felter, undtagen strukturelle felter (model, role, id ...) og værktøjsskemaer.
+Provider-neutral: the proxy knows no provider's format. It walks the whole JSON body and
+hides text in every field, except structural fields (model, role, id ...) and tool schemas.
 
-Samtaler: send headeren X-Poolicy-Session (fx et samtale-id), så samme person får samme pladsholder
-i hele samtalen. Uden headeren deler alle kald én session.
+Conversations: send the X-Poolicy-Session header (e.g. a conversation id), so the same person gets the same
+placeholder throughout the conversation. Without the header all calls share one session.
 
-Grænser:
-  * Streaming (SSE) sendes igennem uændret. Pladsholderne bliver stående i svaret, fordi en pladsholder
-    kan være delt over flere bidder. Data er stadig skjult for udbyderen; programmet ser [[NAME_1]].
-  * Andet end JSON (fx filupload) afvises (415), fordi proxyen ikke kan se, hvad det indeholder.
-  * Billeder og base64-data skjules ikke. Tekst i billeder kan ikke læses af proxyen.
+Limits:
+  * Streaming (SSE) is passed through unchanged. Placeholders stay in the reply, because a placeholder
+    may be split across several chunks. Data is still hidden from the provider; the program sees [[NAME_1]].
+  * Anything other than JSON (e.g. file uploads) is refused (415), because the proxy cannot see what it contains.
+  * Images and base64 data are not hidden. The proxy cannot read text in images.
 
-Kun stdlib.
+Stdlib only.
 """
 
 from __future__ import annotations
@@ -43,12 +43,12 @@ from .policy import load_policy
 from .redaction import TOKEN_RE, Vault
 from .serving import make_server
 
-# Felter, der beskriver strukturen og ikke indeholder brugerens tekst.
+# Fields that describe the structure and hold no user text.
 STRUCTURAL = frozenset({"model", "role", "type", "id", "tool_use_id", "tool_call_id", "call_id", "name",
                         "media_type", "mime_type", "signature", "cache_control", "stop_reason", "finish_reason",
                         "object", "encoding_format", "tool_choice", "stream", "data", "detail", "format",
                         "anthropic_version", "service_tier", "reasoning_effort", "modalities"})
-# Del-træer, som udvikleren har skrevet (værktøjsskemaer), og som skal være uændrede.
+# Subtrees written by the developer (tool schemas) that must stay unchanged.
 SKIP_SUBTREES = frozenset({"tools", "functions", "input_schema", "parameters", "response_format", "json_schema",
                            "output_schema", "metadata"})
 HOP_BY_HOP = frozenset({"host", "content-length", "connection", "keep-alive", "transfer-encoding", "te", "trailer",
@@ -72,7 +72,7 @@ def redact_body(obj: Any, vault: Vault, key: str | None = None) -> Any:
 
 
 def resolve_body(obj: Any, vault: Vault) -> Any:
-    """Sæt rigtige værdier ind for pladsholdere fra denne session. Ukendte pladsholdere bliver stående."""
+    """Put real values back for placeholders from this session. Unknown placeholders stay as they are."""
     if isinstance(obj, str):
         def sub(m):
             try:
@@ -92,7 +92,7 @@ class ModelProxy:
         u = urllib.parse.urlsplit(upstream)
         local = u.hostname in ("localhost", "127.0.0.1", "::1")
         if u.scheme != "https" and not (u.scheme == "http" and local):
-            raise ValueError("Upstream skal være https (http kun til localhost).")
+            raise ValueError("Upstream must be https (http only for localhost).")
         self.upstream = upstream.rstrip("/")
         self.audit = audit or AuditLog()
         self.policy = policy or load_policy()
@@ -113,7 +113,7 @@ class ModelProxy:
             return v
 
     def forward(self, method: str, path: str, headers: dict[str, str], body: bytes) -> tuple[int, dict[str, str], Any]:
-        """Returnerer (status, headers, krop). Kroppen er bytes eller et svar-objekt til streaming."""
+        """Returns (status, headers, body). The body is bytes or a response object for streaming."""
         session = headers.get("x-poolicy-session") or "default"
         vault = self.vault(session)
         before = len(vault.raw_values())
@@ -145,7 +145,7 @@ class ModelProxy:
         rheaders = {k: v for k, v in resp.headers.items() if k.lower() not in HOP_BY_HOP | {"content-encoding"}}
         ctype = resp.headers.get("content-type", "")
         if "text/event-stream" in ctype:
-            return status, rheaders, resp          # streames igennem uændret
+            return status, rheaders, resp          # streamed through unchanged
         with resp:
             data = resp.read()
         if "json" in ctype and data:
@@ -169,7 +169,7 @@ def make_handler(proxy: ModelProxy):
             headers = {k.lower(): v for k, v in self.headers.items()}
             try:
                 status, rheaders, data = proxy.forward(self.command, self.path, headers, body)
-            except Exception as exc:     # fail closed: intet sendes videre ved en uventet fejl
+            except Exception as exc:     # fail closed: nothing is passed on after an unexpected error
                 proxy.audit.append("model_api_error", error=type(exc).__name__)
                 status, rheaders, data = 500, {"content-type": "application/json"}, json.dumps(
                     {"error": f"poolicy: internal error ({type(exc).__name__}); nothing was forwarded"}).encode()
@@ -193,24 +193,24 @@ def make_handler(proxy: ModelProxy):
 
         do_GET = do_POST = do_PUT = do_DELETE = do_PATCH = _handle
 
-        def log_message(self, fmt, *args):   # ingen URL'er eller headers i loggen
+        def log_message(self, fmt, *args):   # no URLs or headers in the log
             pass
 
     return Handler
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="poolicy foran et model-API: skjuler persondata i alle prompts")
-    ap.add_argument("--upstream", required=True, help="Udbyderens API-adresse, fx https://api.example-llm.com")
+    ap = argparse.ArgumentParser(description="poolicy in front of a model API: hides personal data in every prompt")
+    ap.add_argument("--upstream", required=True, help="The provider's API address, e.g. https://api.example-llm.com")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8767)
-    ap.add_argument("--audit", help="Sti til audit-log (standard: kun i hukommelsen)")
-    ap.add_argument("--policy", help="Sti til policy.json")
+    ap.add_argument("--audit", help="Path to the audit log (default: in memory only)")
+    ap.add_argument("--policy", help="Path to policy.json")
     a = ap.parse_args(argv)
     proxy = ModelProxy(a.upstream, audit=AuditLog(a.audit) if a.audit else None,
                        policy=load_policy(a.policy) if a.policy else None)
     server = make_server((a.host, a.port), make_handler(proxy))
-    print(f"poolicy model-proxy på http://{a.host}:{a.port} -> {proxy.upstream}", file=sys.stderr)
+    print(f"poolicy model proxy on http://{a.host}:{a.port} -> {proxy.upstream}", file=sys.stderr)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

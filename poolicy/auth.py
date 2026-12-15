@@ -1,9 +1,9 @@
-"""Brugere, adgang til sager og tokens for HTTP-serveren. Kun stdlib.
+"""Users, case access and tokens for the HTTP server. Stdlib only.
 
-- Adgangskoder gemmes som PBKDF2-SHA256 med salt.
-- Tokens gemmes kun som SHA-256-hash; selve tokenet vises én gang.
-- Hvert token er bundet til én bruger og én sag. Sagen vælges af et menneske ved login
-  eller når tokenet udstedes, aldrig af agenten.
+- Passwords are stored as salted PBKDF2-SHA256.
+- Tokens are stored only as a SHA-256 hash; the token itself is shown once.
+- Every token is bound to one user and one case. The case is chosen by a human at login
+  or when the token is issued, never by the agent.
 """
 
 from __future__ import annotations
@@ -19,9 +19,9 @@ from dataclasses import dataclass
 from typing import Callable, Optional
 
 PBKDF2_ROUNDS = 200_000
-ACCESS_TTL = 3600                 # 1 time
-REFRESH_TTL = 30 * 24 * 3600      # 30 dage
-CODE_TTL = 120                    # autorisationskode: 2 minutter
+ACCESS_TTL = 3600                 # 1 hour
+REFRESH_TTL = 30 * 24 * 3600      # 30 days
+CODE_TTL = 120                    # authorisation code: 2 minutes
 LOCKOUT_FAILURES, LOCKOUT_WINDOW = 5, 15 * 60
 ROLES = {"approver"}
 
@@ -78,11 +78,11 @@ class AuthStore:
         self.db, self.clock = db, clock
         db.executescript(SCHEMA)
 
-    # --- brugere og adgang (admin) ---
+    # --- users and access (admin) ---
 
     def add_user(self, username: str, password: str) -> None:
         if len(password) < 12:
-            raise ValueError("Adgangskoden skal være mindst 12 tegn.")
+            raise ValueError("The password must be at least 12 characters.")
         self.db.execute("INSERT OR REPLACE INTO users (username, pw_hash) VALUES (?,?)",
                         (username, hash_password(password)))
 
@@ -101,14 +101,14 @@ class AuthStore:
 
     def add_role(self, username: str, role: str) -> None:
         if role not in ROLES:
-            raise ValueError(f"Ukendt rolle {role}. Mulige: {sorted(ROLES)}.")
+            raise ValueError(f"Unknown role {role}. Possible: {sorted(ROLES)}.")
         self.db.execute("INSERT OR IGNORE INTO user_roles VALUES (?,?)", (username, role))
 
     def has_role(self, username: str, role: str) -> bool:
         return self.db.execute("SELECT 1 FROM user_roles r JOIN users u USING (username) "
                                "WHERE r.username=? AND r.role=? AND u.disabled=0", (username, role)).fetchone() is not None
 
-    # --- web-sessioner (dashboardet) ---
+    # --- web sessions (the dashboard) ---
 
     def start_web_session(self, username: str, ttl: int = 8 * 3600) -> tuple[str, str]:
         sid, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(24)
@@ -132,14 +132,14 @@ class AuthStore:
         return n >= LOCKOUT_FAILURES
 
     def login(self, username: str, password: str) -> bool:
-        # Forsøget tælles som fejlet, FØR adgangskoden tjekkes, og slettes igen ved succes. Ellers
-        # kunne mange samtidige gæt alle komme forbi spærringen, før det første var registreret.
+        # The attempt counts as failed BEFORE the password is checked, and is deleted again on success. Otherwise
+        # many concurrent guesses could all get past the lockout before the first one was recorded.
         attempt = self.db.execute("INSERT INTO login_failures VALUES (?,?)", (username, self.clock())).lastrowid
         since = self.clock() - LOCKOUT_WINDOW
         earlier = self.db.execute("SELECT COUNT(*) FROM login_failures WHERE username=? AND at>? AND rowid<?",
                                   (username, since, attempt)).fetchone()[0]
         if earlier >= LOCKOUT_FAILURES:
-            self.db.execute("DELETE FROM login_failures WHERE rowid=?", (attempt,))   # spærret: tæller ikke
+            self.db.execute("DELETE FROM login_failures WHERE rowid=?", (attempt,))   # locked out: does not count
             return False
         r = self.db.execute("SELECT pw_hash, disabled FROM users WHERE username=?", (username,)).fetchone()
         ok = check_password(password, r["pw_hash"] if r else _DUMMY_HASH) and r is not None and not r["disabled"]
@@ -147,7 +147,7 @@ class AuthStore:
             self.db.execute("DELETE FROM login_failures WHERE rowid=?", (attempt,))
         return ok
 
-    # --- OAuth-klienter (dynamisk registrering) ---
+    # --- OAuth clients (dynamic registration) ---
 
     def register_client(self, name: str, redirect_uris: list[str]) -> str:
         client_id = "pc_" + secrets.token_urlsafe(16)
@@ -159,7 +159,7 @@ class AuthStore:
         r = self.db.execute("SELECT redirect_uris FROM oauth_clients WHERE client_id=?", (client_id,)).fetchone()
         return json.loads(r["redirect_uris"]) if r else None
 
-    # --- autorisationskoder ---
+    # --- authorisation codes ---
 
     def issue_code(self, *, client_id: str, redirect_uri: str, challenge: str, username: str, case_id: str) -> str:
         code = secrets.token_urlsafe(32)
@@ -171,9 +171,9 @@ class AuthStore:
         r = self.db.execute("SELECT * FROM auth_codes WHERE code_hash=?", (_h(code),)).fetchone()
         if r is None:
             return None
-        # Atomisk: kun ét af to samtidige forsøg kan bruge koden.
+        # Atomic: only one of two concurrent attempts can use the code.
         first = self.db.execute("UPDATE auth_codes SET used=1 WHERE code_hash=? AND used=0", (_h(code),)).rowcount == 1
-        if not first:   # genbrugt kode: tilbagekald alt, der blev udstedt med den (OAuth 2.1)
+        if not first:   # reused code: revoke everything issued with it (OAuth 2.1)
             self.revoke(username=r["username"], client_id=r["client_id"])
             return None
         if (r["expires_at"] < self.clock() or r["client_id"] != client_id or r["redirect_uri"] != redirect_uri
@@ -197,7 +197,7 @@ class AuthStore:
 
     def issue_api_token(self, username: str, case_id: str, label: str, days: int) -> str:
         if not self.has_access(username, case_id):
-            raise ValueError(f"{username} har ikke adgang til {case_id}. Kør grant først.")
+            raise ValueError(f"{username} has no access to {case_id}. Run grant first.")
         token = "pk_" + secrets.token_urlsafe(32)
         self.db.execute("INSERT INTO tokens VALUES (?,?,?,?,?,?,?,0)",
                         (_h(token), "api", username, case_id, None, label, self.clock() + days * 86400))
@@ -207,7 +207,7 @@ class AuthStore:
         r = self._valid(refresh_token, "refresh")
         if r is None or r["client_id"] != client_id:
             return None
-        # Rotation, atomisk: to samtidige forsøg med samme refresh-token giver kun ét nyt sæt.
+        # Rotation, atomic: two concurrent attempts with the same refresh token give only one new set.
         if self.db.execute("UPDATE tokens SET revoked=1 WHERE token_hash=? AND revoked=0",
                            (_h(refresh_token),)).rowcount != 1:
             return None

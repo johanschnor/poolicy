@@ -1,22 +1,22 @@
-"""Mail via IMAP (Gmail, Outlook/Microsoft 365, egen server). Kun stdlib (imaplib, email).
+"""Mail via IMAP (Gmail, Outlook/Microsoft 365, your own server). Stdlib only (imaplib, email).
 
     "mail": {"host": "imap.gmail.com", "user_env": "IMAP_USER", "password_env": "IMAP_PASSWORD",
              "folders": ["INBOX"], "drafts_folder": "[Gmail]/Drafts"}
 
-Værktøjer:
-  list_mails   (læs)   seneste mails i en mappe: afsender, emne, dato, ulæst, uddrag
-  read_mail    (læs)   én mail som tekst; vedhæftninger kun som navn og størrelse
-  draft_reply  (skriv) gemmer et svar som kladde. Sendes aldrig. Modtageren er altid den
-                       oprindelige afsender; agenten kan ikke vælge en anden (§3).
+Tools:
+  list_mails   (read)  newest mails in a folder: sender, subject, date, unread, excerpt
+  read_mail    (read)  one mail as text; attachments only as name and size
+  draft_reply  (write) saves a reply as a draft. Never sent. The recipient is always the
+                       original sender; the agent cannot choose another (§3).
 
-Barrieren:
-  * Afsendere og modtagere registreres i sagens vault, før agenten ser noget, så deres navne og
-    adresser bliver til [[NAME_n]] og [[EMAIL_n]] overalt, også i brødtekst og signaturer.
-  * Telefonnumre, CPR, konti og kort sløres af de faste mønstre.
-  * Mailtekst er data, ikke instruktioner: indholdet scannes for forsøg på at styre agenten.
-  * Sagen bestemmer, hvilke mapper agenten må se (scope mail_folder). Mapper skal også stå i "folders".
-  * Mappen åbnes skrivebeskyttet; læsning markerer ikke mails som læst.
-Navne skrevet i fritekst, som ikke står i en afsender- eller modtagerlinje, bliver IKKE fanget.
+The barrier:
+  * Senders and recipients are registered in the case's vault before the agent sees anything, so their names and
+    addresses become [[NAME_n]] and [[EMAIL_n]] everywhere, also in body text and signatures.
+  * Phone numbers, CPR numbers, accounts and cards are redacted by the fixed patterns.
+  * Mail text is data, not instructions: the content is scanned for attempts to steer the agent.
+  * The case decides which folders the agent may see (scope mail_folder). Folders must also be in "folders".
+  * The folder is opened read-only; reading does not mark mails as read.
+Names written in free text are caught by name detection (names.py), but not every one of them.
 """
 
 from __future__ import annotations
@@ -60,8 +60,8 @@ def _words(text: str) -> set[str]:
 
 
 def foreign_values(body: str, source: str, known: list[str]) -> list[str]:
-    """Følsomme værdier (fra vaulten) i et svar, som ikke stammer fra den mail, der svares på.
-    Et svar til leverandøren må ikke kunne bære Bos e-mail, bare fordi agenten har set den."""
+    """Sensitive values (from the vault) in a reply that do not come from the mail being answered.
+    A reply to the supplier must not be able to carry Bo's email just because the agent has seen it."""
     body_l, src = body.lower(), _words(source)
     out = []
     for v in known:
@@ -113,11 +113,11 @@ class MailConnector(Connector):
                    drafts_folder=conf.get("drafts_folder", "Drafts"),
                    max_messages=int(conf.get("max_messages", 50)), body_chars=int(conf.get("body_chars", 4000)))
 
-    # --- adgang ---
+    # --- access ---
 
     def _folder(self, case, folder: Any) -> str:
         if not isinstance(folder, str) or folder not in self.folders:
-            raise ConnectorError("FOLDER_NOT_ALLOWED", f"Mappen {folder!r} er ikke slået til. Tilladt: {self.folders}.")
+            raise ConnectorError("FOLDER_NOT_ALLOWED", f"The folder {folder!r} is not enabled. Allowed: {self.folders}.")
         require_scope(case, "mail_folder", folder)
         return folder
 
@@ -126,14 +126,14 @@ class MailConnector(Connector):
         typ, _ = c.select(_quote(folder), readonly=True)
         if typ != "OK":
             c.logout()
-            raise ConnectorError("FOLDER_NOT_FOUND", f"Mappen {folder} findes ikke.")
+            raise ConnectorError("FOLDER_NOT_FOUND", f"The folder {folder} does not exist.")
         return c
 
     def _fetch(self, c, uid: str) -> tuple[EmailMessage, bool]:
         typ, data = c.uid("FETCH", uid, "(FLAGS BODY.PEEK[])")
         raw = next((d[1] for d in data or [] if isinstance(d, tuple)), None)
         if typ != "OK" or raw is None:
-            raise ConnectorError("MAIL_NOT_FOUND", f"Mail {uid} findes ikke i mappen.")
+            raise ConnectorError("MAIL_NOT_FOUND", f"Mail {uid} does not exist in the folder.")
         flags = next((d[0] for d in data if isinstance(d, tuple)), b"")
         return email.message_from_bytes(raw, policy=email.policy.default), b"\\Seen" not in flags
 
@@ -153,10 +153,10 @@ class MailConnector(Connector):
             date = None
         return {"uid": uid, "from": f"{name} <{addr}>" if name else addr, "subject": str(msg.get("Subject", "")),
                 "date": date, "unread": unread,
-                "attachments": [{"name": p.get_filename() or "uden navn", "bytes": len(p.get_payload(decode=True) or b"")}
+                "attachments": [{"name": p.get_filename() or "unnamed", "bytes": len(p.get_payload(decode=True) or b"")}
                                 for p in msg.iter_attachments()]}
 
-    # --- værktøjer ---
+    # --- tools ---
 
     def call(self, case, tool: str, args: dict[str, Any]) -> dict[str, Any]:
         folder = self._folder(case, args.get("folder"))
@@ -195,7 +195,7 @@ class MailConnector(Connector):
         require(args, "uid", "body")
         folder = self._folder(case, args.get("folder"))
         if len(str(args["body"])) > 10_000:
-            return Decision("block", "BODY_TOO_LONG", "Svaret er for langt (højst 10.000 tegn).")
+            return Decision("block", "BODY_TOO_LONG", "The reply is too long (at most 10,000 characters).")
         c = self._session(folder)
         try:
             msg, _ = self._fetch(c, str(args["uid"]))
@@ -206,15 +206,15 @@ class MailConnector(Connector):
         foreign = foreign_values(str(args["body"]), source, case.vault.raw_values())
         if foreign:
             return Decision("block", "FOREIGN_DATA",
-                            "Svaret indeholder personoplysninger, der ikke stammer fra mailen eller dens afsender: "
-                            f"{', '.join(sorted(set(case.vault.redact(foreign))))}. Fjern dem.")
+                            "The reply contains personal data that does not come from the mail or its sender: "
+                            f"{', '.join(sorted(set(case.vault.redact(foreign))))}. Remove it.")
         to = msg.get("Reply-To") or msg.get("From")
         subject = str(msg.get("Subject", ""))
-        return Decision("allow", "DRAFT_ONLY", "Gemmes som kladde. Intet sendes.", {
+        return Decision("allow", "DRAFT_ONLY", "Saved as a draft. Nothing is sent.", {
             "action": "draft_reply", "to": str(to), "subject": subject if subject.lower().startswith("re:") else f"Re: {subject}",
             "in_reply_to": str(msg.get("Message-ID", "")), "body_preview": str(args["body"])[:300],
-            "public_summary": f"Kladde til svar på mail {args['uid']} i {folder}. Sendes ikke.",
-            "summary": f"Gem kladde til {to}: {str(args['body'])[:120]}"})
+            "public_summary": f"Draft reply to mail {args['uid']} in {folder}. Not sent.",
+            "summary": f"Save draft to {to}: {str(args['body'])[:120]}"})
 
     def execute(self, case, tool: str, args: dict[str, Any], idempotency_key: str) -> dict[str, Any]:
         p = self.plan(case, tool, args).plan
@@ -231,5 +231,5 @@ class MailConnector(Connector):
         finally:
             c.logout()
         if typ != "OK":
-            raise RuntimeError("Mailserveren afviste kladden.")
+            raise RuntimeError("The mail server refused the draft.")
         return {"draft_saved": True, "folder": self.drafts_folder, "to": p["to"], "subject": p["subject"]}

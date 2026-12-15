@@ -1,14 +1,14 @@
-"""Web-dashboard til godkendelser: køen, detaljer, Godkend/Afvis og historik.
+"""Web dashboard for approvals: the queue, details, Approve/Reject and history.
 
     python3 -m poolicy.dashboard --db ~/poolicy-data/poolicy.db --port 8766
 
-Kun brugere med rollen approver kan logge ind (python3 -m poolicy.admin grant-role alice approver).
-Dashboardet viser rå værdier (navne, betalingsmidler), fordi godkenderen skal se, hvad der godkendes;
-det er derfor en side for mennesker i virksomheden og bør kun være tilgængelig internt eller bag HTTPS.
+Only users with the approver role can sign in (python3 -m poolicy.admin grant-role alice approver).
+The dashboard shows raw values (names, payment methods), because the approver must see what is being approved;
+it is therefore a page for people in the company and should only be reachable internally or behind HTTPS.
 
-Sikkerhed: login med samme brugere og spærring som MCP-serveren, sessionscookie med HttpOnly og
-SameSite=Strict, CSRF-token på alle handlinger, Origin-tjek, ingen indlejring i andre sider.
-Proxyen afviser stadig selvgodkendelse og genkontrollerer reglerne ved godkendelse. Kun stdlib.
+Security: sign-in with the same users and lockout as the MCP server, a session cookie with HttpOnly and
+SameSite=Strict, a CSRF token on every action, an Origin check, no embedding in other pages.
+The proxy still refuses self-approval and re-checks the rules at approval. Stdlib only.
 """
 
 from __future__ import annotations
@@ -30,40 +30,41 @@ from .serving import CLIENT_TIMEOUT, add_tls_args, enable_tls, health, make_serv
 from .sqlite_store import build_proxy
 
 COOKIE = "poolicy_session"
-STATUS = {"pending": ("Venter", "#b26b00"), "approved": ("Godkendt", "#1e7d32"), "rejected": ("Afvist", "#8a1c12"),
-          "expired": ("Udløbet", "#666"), "blocked_on_recheck": ("Blokeret ved genkontrol", "#8a1c12")}
-MESSAGES = {"approved": "Godkendt og udført.",
-            "partial": "Din godkendelse er registreret. En anden godkender skal også godkende, før noget sker.", "rejected": "Afvist.", "csrf": "Siden var forældet. Prøv igen.",
-            "denied": "Handlingen blev ikke udført."}
+STATUS = {"pending": ("Pending", "#b26b00"), "approved": ("Approved", "#1e7d32"), "rejected": ("Rejected", "#8a1c12"),
+          "expired": ("Expired", "#666"), "blocked_on_recheck": ("Blocked on re-check", "#8a1c12")}
+MESSAGES = {"approved": "Approved and executed.",
+            "partial": "Your approval is recorded. Another approver must also approve before anything happens.",
+            "rejected": "Rejected.", "csrf": "The page was out of date. Try again.",
+            "denied": "The action was not executed."}
 
 e = html.escape
 
 
 def _fmt_time(ts: float) -> str:
-    return time.strftime("%d-%m %H:%M", time.localtime(ts))
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts))
 
 
 def ticket_details(t: Ticket) -> list[tuple[str, str]]:
     p, a = t.plan, t.args
     if "_tool" in a:
-        rows = [("Handling", a["_tool"])]
+        rows = [("Action", a["_tool"])]
         rows += [(k.replace("_", " ").capitalize(), str(v)) for k, v in p.items()
                  if k not in ("summary", "public_summary", "tool", "policy_version") and v not in (None, "")]
-        rows.append(("Argumenter", json.dumps({k: v for k, v in a.items() if k != "_tool"}, ensure_ascii=False)))
+        rows.append(("Arguments", json.dumps({k: v for k, v in a.items() if k != "_tool"}, ensure_ascii=False)))
         return rows
-    return [("Handling", "Refusion"), ("Beløb", format_dkk(int(a.get("amount_ore", 0)))),
-            ("Ordre", f"{a.get('order_id')} (total {p.get('order_total', '?')}, allerede refunderet "
+    return [("Action", "Refund"), ("Amount", format_dkk(int(a.get("amount_ore", 0)))),
+            ("Order", f"{a.get('order_id')} (total {p.get('order_total', '?')}, already refunded "
                       f"{p.get('already_refunded', '?')})"),
-            ("Til", f"{p.get('payment_method', '?')} · {p.get('customer_name', '?')} ({p.get('customer_id', '?')})"),
-            ("Begrundelse", str(a.get("reason", "")))]
+            ("To", f"{p.get('payment_method', '?')} · {p.get('customer_name', '?')} ({p.get('customer_id', '?')})"),
+            ("Reason", str(a.get("reason", "")))]
 
 
 def page(title: str, body: str, user: str | None = None, csrf: str | None = None) -> str:
     top = ""
     if user:
         top = (f'<form method="post" action="/logout" class="who">{e(user)} · '
-               f'<input type="hidden" name="csrf" value="{e(csrf or "")}"><button class="link">Log ud</button></form>')
-    return f"""<!DOCTYPE html><html lang="da"><head><meta charset="utf-8">
+               f'<input type="hidden" name="csrf" value="{e(csrf or "")}"><button class="link">Sign out</button></form>')
+    return f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>{e(title)} · poolicy</title>
 <style>
 body{{font:15px/1.5 system-ui,sans-serif;max-width:60rem;margin:2rem auto;padding:0 1rem;color:#1a1a1a}}
@@ -101,10 +102,10 @@ class Dashboard:
         user = form.get("username", "").strip()
         if self.auth.locked_out(user):
             self.proxy.audit.append("dashboard_login_locked_out", username=user)
-            return None, "For mange forsøg. Vent 15 minutter."
+            return None, "Too many attempts. Wait 15 minutes."
         if not self.auth.login(user, form.get("password", "")) or not self.auth.has_role(user, "approver"):
             self.proxy.audit.append("dashboard_login_failed", username=user)
-            return None, "Forkert brugernavn eller adgangskode, eller du er ikke godkender."
+            return None, "Wrong username or password, or you are not an approver."
         sid, _ = self.auth.start_web_session(user)
         self.proxy.audit.append("dashboard_login", username=user)
         return sid, ""
@@ -133,35 +134,35 @@ class Dashboard:
             code = msg.partition(":")[2]
             text = MESSAGES.get(msg.partition(":")[0], "")
             css = "err" if msg.startswith(("denied", "csrf")) else "msg"
-            body += f'<p class="{css}">{e(text)}{" Kode: " + e(code) if code else ""}</p>'
-        body += f"<h2>Venter på godkendelse ({len(pending)})</h2>"
+            body += f'<p class="{css}">{e(text)}{" Code: " + e(code) if code else ""}</p>'
+        body += f"<h2>Awaiting approval ({len(pending)})</h2>"
         if not pending:
-            body += '<p class="muted">Ingen sager venter.</p>'
+            body += '<p class="muted">Nothing is waiting.</p>'
         for t in pending:
             own = t.requested_by.endswith("@" + user)
             rows = "".join(f"<dt>{e(k)}</dt><dd>{e(v)}</dd>" for k, v in ticket_details(t))
-            rows += f"<dt>Anmodet af</dt><dd>{e(t.requested_by)} · {_fmt_time(t.created_at)}</dd>"
-            rows += f"<dt>Udløber</dt><dd>{_fmt_time(t.expires_at)}</dd>"
+            rows += f"<dt>Requested by</dt><dd>{e(t.requested_by)} · {_fmt_time(t.created_at)}</dd>"
+            rows += f"<dt>Expires</dt><dd>{_fmt_time(t.expires_at)}</dd>"
             need = self.proxy.required_approvals(t)
             if need > 1:
-                so_far = ", ".join(t.approvals) or "ingen endnu"
-                rows += f"<dt>Fire øjne</dt><dd>Kræver {need} godkendere · godkendt af: {e(so_far)}</dd>"
+                so_far = ", ".join(t.approvals) or "none yet"
+                rows += f"<dt>Four eyes</dt><dd>Needs {need} approvers · approved by: {e(so_far)}</dd>"
             mine = user in t.approvals
-            actions = ('<p class="muted">Din egen agent bad om denne handling, så en anden skal godkende den.</p>' if own else
-                       '<p class="muted">Du har godkendt. En anden godkender skal også godkende.</p>' if mine else
+            actions = ('<p class="muted">Your own agent asked for this action, so someone else must approve it.</p>' if own else
+                       '<p class="muted">You have approved. Another approver must also approve.</p>' if mine else
                        f'<form method="post" action="/tickets/{e(t.id)}/approve" class="actions">'
-                       f'<input type="hidden" name="csrf" value="{e(csrf)}"><button class="ok">Godkend</button></form>'
+                       f'<input type="hidden" name="csrf" value="{e(csrf)}"><button class="ok">Approve</button></form>'
                        f'<form method="post" action="/tickets/{e(t.id)}/reject" class="actions">'
                        f'<input type="hidden" name="csrf" value="{e(csrf)}">'
-                       f'<input name="note" placeholder="Begrundelse (valgfri)" maxlength="500">'
-                       f'<button class="no">Afvis</button></form>')
-            body += f'<div class="card"><b>{e(t.id)}</b> · sag {e(t.case_id)}<dl class="row">{rows}</dl>{actions}</div>'
+                       f'<input name="note" placeholder="Reason (optional)" maxlength="500">'
+                       f'<button class="no">Reject</button></form>')
+            body += f'<div class="card"><b>{e(t.id)}</b> · case {e(t.case_id)}<dl class="row">{rows}</dl>{actions}</div>'
 
         recent = self.proxy.db.execute(
             "SELECT id FROM tickets WHERE status != 'pending' ORDER BY seq DESC LIMIT 25").fetchall()
-        body += "<h2>Seneste afgørelser</h2>"
+        body += "<h2>Recent decisions</h2>"
         if recent:
-            body += "<table><tr><th>Sag</th><th>Handling</th><th>Status</th><th>Af</th></tr>"
+            body += "<table><tr><th>Ticket</th><th>Action</th><th>Status</th><th>By</th></tr>"
             for r in recent:
                 t = self.proxy.queue.get(r["id"])
                 label, color = STATUS.get(t.status, (t.status, "#666"))
@@ -171,20 +172,20 @@ class Dashboard:
                          f"<td>{e(t.decided_by or '–')}</td></tr>")
             body += "</table>"
         else:
-            body += '<p class="muted">Ingen endnu.</p>'
+            body += '<p class="muted">None yet.</p>'
         ok = self.proxy.audit.verify()
-        body += (f'<p class="muted">Audit-log: {"intakt" if ok else "<b>BRUDT</b>"}, '
-                 f'{len(self.proxy.audit.entries())} hændelser. Policy {e(self.proxy.policy.version)}.</p>')
-        return page("Godkendelser", body, user, csrf)
+        body += (f'<p class="muted">Audit log: {"intact" if ok else "<b>BROKEN</b>"}, '
+                 f'{len(self.proxy.audit.entries())} events. Policy {e(self.proxy.policy.version)}.</p>')
+        return page("Approvals", body, user, csrf)
 
 
 def login_page(error: str = "") -> str:
     err = f'<p class="err">{e(error)}</p>' if error else ""
-    return page("Log ind", f"""{err}<form method="post" action="/login" class="login" style="max-width:24rem">
-<label for="u">Brugernavn</label><input id="u" name="username" autocomplete="username" required>
-<label for="p">Adgangskode</label><input id="p" name="password" type="password" autocomplete="current-password" required>
-<p><button class="ok" type="submit">Log ind</button></p></form>
-<p class="muted">Kun for godkendere. Alle handlinger logges.</p>""")
+    return page("Sign in", f"""{err}<form method="post" action="/login" class="login" style="max-width:24rem">
+<label for="u">Username</label><input id="u" name="username" autocomplete="username" required>
+<label for="p">Password</label><input id="p" name="password" type="password" autocomplete="current-password" required>
+<p><button class="ok" type="submit">Sign in</button></p></form>
+<p class="muted">For approvers only. Every action is logged.</p>""")
 
 
 def make_handler(app: Dashboard):
@@ -237,7 +238,7 @@ def make_handler(app: Dashboard):
             if path == "/login":
                 return self._send(200, login_page())
             if path != "/":
-                return self._send(404, page("Ikke fundet", ""))
+                return self._send(404, page("Not found", ""))
             s = app.user(self._cookies())
             if s is None:
                 return self._redirect("/login")
@@ -248,7 +249,7 @@ def make_handler(app: Dashboard):
             o = self.headers.get("Origin")
             if o is not None and o != own_origin:
                 app.proxy.audit.append("origin_rejected", origin=o[:200])
-                return self._send(403, page("Afvist", "<p>Forkert oprindelse.</p>"))
+                return self._send(403, page("Refused", "<p>Wrong origin.</p>"))
             n = min(int(self.headers.get("Content-Length") or 0), 20_000)
             form = {k: v[0] for k, v in urllib.parse.parse_qs(self.rfile.read(n).decode("utf-8", "replace")).items()}
             path = self.path.partition("?")[0]
@@ -272,9 +273,9 @@ def make_handler(app: Dashboard):
                     result = app.decide(user, parts[1], parts[2], form.get("note", ""))
                     return self._redirect("/?msg=" + urllib.parse.quote(result))
             except Exception as exc:     # fail closed
-                print(f"fejl: {type(exc).__name__}: {exc}", file=sys.stderr)
-                return self._send(500, page("Fejl", "<p>Noget gik galt. Intet er udført.</p>"))
-            return self._send(404, page("Ikke fundet", ""))
+                print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
+                return self._send(500, page("Error", "<p>Something went wrong. Nothing was executed.</p>"))
+            return self._send(404, page("Not found", ""))
 
         def log_message(self, fmt, *args):
             print(f"{self.command} {self.path.partition('?')[0]} -> {args[1] if len(args) > 1 else ''}", file=sys.stderr)
@@ -283,11 +284,11 @@ def make_handler(app: Dashboard):
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="poolicy: web-dashboard til godkendelser")
+    ap = argparse.ArgumentParser(description="poolicy: web dashboard for approvals")
     ap.add_argument("--db", required=True)
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8766)
-    ap.add_argument("--public-url", help="fx https://godkend.firma.dk (standard: http://host:port)")
+    ap.add_argument("--public-url", help="e.g. https://approve.example.com (default: http://host:port)")
     ap.add_argument("--policy")
     add_tls_args(ap)
     a = ap.parse_args(argv)

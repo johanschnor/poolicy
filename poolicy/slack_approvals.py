@@ -1,21 +1,22 @@
-"""Godkendelse i Slack: køen vises som beskeder med knapperne Godkend og Afvis.
+"""Approval in Slack: the queue is shown as messages with Approve and Reject buttons.
 
     SLACK_BOT_TOKEN=xoxb-... SLACK_SIGNING_SECRET=... \\
     python3 -m poolicy.slack_approvals --db ~/poolicy-data/poolicy.db --channel C0123 --approvers U01ABC U02DEF
 
-Én proces, én tråd:
-  * Hvert par sekunder: nye sager i køen sendes til kanalen, og beskeder for sager, der er
-    afgjort andre steder (terminal, udløbet), bliver opdateret.
-  * En lille HTTP-server modtager knaptryk fra Slack (Interactivity Request URL).
+One process:
+  * Every few seconds (in its own thread): new tickets in the queue are posted to the channel, and
+    messages for tickets decided elsewhere (terminal, dashboard, expired) are updated.
+  * A small HTTP server receives button clicks from Slack (Interactivity Request URL).
 
-Sikkerhed:
-  * Hvert knaptryk skal være signeret med appens signing secret og højst 5 minutter gammelt.
-  * Kun Slack-brugere på --approvers-listen kan godkende. Godkenderen logges som slack:<bruger-id>,
-    og proxyen afviser stadig selvgodkendelse og genevaluerer reglerne ved godkendelse.
-  * Beskeden viser beløb, ordre, kunde-ID og maskeret betalingsmiddel, men ikke navn eller e-mail:
-    Slack er en tredjepart.
-  * Slack-nøglerne ligger kun i denne proces, aldrig i agentens MCP-konfiguration.
-Kun stdlib.
+Security:
+  * Every click must be signed with the app's signing secret and be at most 5 minutes old.
+  * Only Slack users on the --approvers list can approve. The approver is logged as slack:<user-id>
+    or as the mapped poolicy username, and the proxy still refuses self-approval and re-evaluates
+    the rules at approval.
+  * The message shows the amount, order, customer ID and masked payment method, but not the name or email:
+    Slack is a third party.
+  * The Slack keys live only in this process, never in the agent's MCP configuration.
+Stdlib only.
 """
 
 from __future__ import annotations
@@ -40,11 +41,11 @@ from .sqlite_store import build_proxy
 
 MAX_AGE_SECONDS = 300
 STATUS_TEXT = {
-    "pending": ":hourglass_flowing_sand: Venter på godkendelse",
-    "approved": ":white_check_mark: Godkendt og udbetalt",
-    "rejected": ":x: Afvist",
-    "expired": ":alarm_clock: Udløbet uden afgørelse",
-    "blocked_on_recheck": ":no_entry: Blokeret ved genkontrol",
+    "pending": ":hourglass_flowing_sand: Awaiting approval",
+    "approved": ":white_check_mark: Approved and executed",
+    "rejected": ":x: Rejected",
+    "expired": ":alarm_clock: Expired without a decision",
+    "blocked_on_recheck": ":no_entry: Blocked on re-check",
 }
 
 
@@ -59,11 +60,11 @@ class SlackApi:
         res = self._post(f"https://slack.com/api/{method}", payload,
                          {"Authorization": f"Bearer {self.token}"})
         if not res.get("ok"):
-            raise RuntimeError(f"Slack {method} fejlede: {res.get('error')}")
+            raise RuntimeError(f"Slack {method} failed: {res.get('error')}")
         return res
 
     def respond(self, response_url: str, payload: dict[str, Any]) -> None:
-        if response_url.startswith("https://hooks.slack.com/"):   # svar kun til Slack selv
+        if response_url.startswith("https://hooks.slack.com/"):   # reply only to Slack itself
             self._post(response_url, payload, {})
 
 
@@ -92,7 +93,7 @@ def verify_signature(secret: str, timestamp: str, body: bytes, signature: str, n
 # ---------- Beskeder ----------
 
 def _esc(text: str) -> str:
-    """Slack mrkdwn: forhindrer at agentens tekst laver links, @channel osv."""
+    """Slack mrkdwn: stops the agent's text from creating links, @channel etc."""
     return str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")[:500]
 
 
@@ -100,72 +101,72 @@ def ticket_blocks(t: Ticket, note: str = "") -> list[dict[str, Any]]:
     if "_tool" in t.args:
         return _connector_blocks(t, note)
     p, a = t.plan, t.args
-    expires = time.strftime("%d-%m %H:%M", time.localtime(t.expires_at))
+    expires = time.strftime("%Y-%m-%d %H:%M", time.localtime(t.expires_at))
     fields = [
-        f"*Beløb*\n{format_dkk(int(a.get('amount_ore', 0)))}",
-        f"*Ordre*\n{_esc(a.get('order_id', '?'))} (total {_esc(p.get('order_total', '?'))})",
-        f"*Kunde*\n{_esc(p.get('customer_id', '?'))}",
-        f"*Til*\n{_esc(p.get('payment_method', '?'))}",
-        f"*Allerede refunderet*\n{_esc(p.get('already_refunded', '?'))}",
-        f"*Sag*\n{_esc(t.case_id)} · udløber {expires}",
+        f"*Amount*\n{format_dkk(int(a.get('amount_ore', 0)))}",
+        f"*Order*\n{_esc(a.get('order_id', '?'))} (total {_esc(p.get('order_total', '?'))})",
+        f"*Customer*\n{_esc(p.get('customer_id', '?'))}",
+        f"*To*\n{_esc(p.get('payment_method', '?'))}",
+        f"*Already refunded*\n{_esc(p.get('already_refunded', '?'))}",
+        f"*Case*\n{_esc(t.case_id)} · expires {expires}",
     ]
     blocks: list[dict[str, Any]] = [
-        {"type": "header", "text": {"type": "plain_text", "text": f"Refusion til godkendelse · {t.id}"}},
+        {"type": "header", "text": {"type": "plain_text", "text": f"Refund for approval · {t.id}"}},
         {"type": "section", "fields": [{"type": "mrkdwn", "text": f} for f in fields]},
-        {"type": "section", "text": {"type": "mrkdwn", "text": f"*Agentens begrundelse*\n>{_esc(a.get('reason', ''))}"}},
+        {"type": "section", "text": {"type": "mrkdwn", "text": f"*The agent's reason*\n>{_esc(a.get('reason', ''))}"}},
     ]
     if t.status == "pending":
         blocks.append({"type": "actions", "block_id": "decision", "elements": [
             {"type": "button", "action_id": "approve", "style": "primary", "value": t.id,
-             "text": {"type": "plain_text", "text": "Godkend"},
-             "confirm": {"title": {"type": "plain_text", "text": "Udbetal?"},
+             "text": {"type": "plain_text", "text": "Approve"},
+             "confirm": {"title": {"type": "plain_text", "text": "Pay out?"},
                          "text": {"type": "mrkdwn",
-                                  "text": f"{format_dkk(int(a.get('amount_ore', 0)))} til {_esc(p.get('payment_method', '?'))}."},
-                         "confirm": {"type": "plain_text", "text": "Godkend"},
-                         "deny": {"type": "plain_text", "text": "Fortryd"}}},
+                                  "text": f"{format_dkk(int(a.get('amount_ore', 0)))} to {_esc(p.get('payment_method', '?'))}."},
+                         "confirm": {"type": "plain_text", "text": "Approve"},
+                         "deny": {"type": "plain_text", "text": "Cancel"}}},
             {"type": "button", "action_id": "reject", "style": "danger", "value": t.id,
-             "text": {"type": "plain_text", "text": "Afvis"}},
+             "text": {"type": "plain_text", "text": "Reject"}},
         ]})
     blocks.append(_status_block(t, note))
     return blocks
 
 
 def _who(ids: list[str]) -> str:
-    return " og ".join(f"<@{i.removeprefix('slack:')}>" if i.startswith("slack:") else _esc(i) for i in ids)
+    return " and ".join(f"<@{i.removeprefix('slack:')}>" if i.startswith("slack:") else _esc(i) for i in ids)
 
 
 def _status_block(t: Ticket, note: str) -> dict[str, Any]:
     status = STATUS_TEXT.get(t.status, t.status)
     if t.decided_by:
-        status += " af " + _who(t.decided_by.split(", "))
+        status += " by " + _who(t.decided_by.split(", "))
     elif t.approvals:
-        status += " · godkendt af " + _who(t.approvals) + ", mangler én godkender til"
+        status += " · approved by " + _who(t.approvals) + ", one more approver needed"
     if note:
         status += f" · {_esc(note)}"
     return {"type": "context", "elements": [{"type": "mrkdwn", "text": status}]}
 
 
 def _connector_blocks(t: Ticket, note: str) -> list[dict[str, Any]]:
-    """Forbindelsens public_summary er skrevet uden persondata; Slack får kun den."""
-    expires = time.strftime("%d-%m %H:%M", time.localtime(t.expires_at))
+    """The connector's public_summary is written without personal data; Slack only gets that."""
+    expires = time.strftime("%Y-%m-%d %H:%M", time.localtime(t.expires_at))
     blocks: list[dict[str, Any]] = [
-        {"type": "header", "text": {"type": "plain_text", "text": f"Til godkendelse · {t.id}"}},
+        {"type": "header", "text": {"type": "plain_text", "text": f"For approval · {t.id}"}},
         {"type": "section", "fields": [
-            {"type": "mrkdwn", "text": f"*Handling*\n{_esc(t.args['_tool'])}"},
-            {"type": "mrkdwn", "text": f"*Sag*\n{_esc(t.case_id)} · udløber {expires}"}]},
+            {"type": "mrkdwn", "text": f"*Action*\n{_esc(t.args['_tool'])}"},
+            {"type": "mrkdwn", "text": f"*Case*\n{_esc(t.case_id)} · expires {expires}"}]},
         {"type": "section", "text": {"type": "mrkdwn", "text": _esc(t.plan.get("public_summary") or
-                                                                    "Se detaljer i poolicy-dashboardet.")}},
+                                                                    "See the details in the poolicy dashboard.")}},
     ]
     if t.status == "pending":
         blocks.append({"type": "actions", "block_id": "decision", "elements": [
             {"type": "button", "action_id": "approve", "style": "primary", "value": t.id,
-             "text": {"type": "plain_text", "text": "Godkend"},
-             "confirm": {"title": {"type": "plain_text", "text": "Godkend?"},
+             "text": {"type": "plain_text", "text": "Approve"},
+             "confirm": {"title": {"type": "plain_text", "text": "Approve?"},
                          "text": {"type": "mrkdwn", "text": _esc(t.plan.get("public_summary") or t.args["_tool"])},
-                         "confirm": {"type": "plain_text", "text": "Godkend"},
-                         "deny": {"type": "plain_text", "text": "Fortryd"}}},
+                         "confirm": {"type": "plain_text", "text": "Approve"},
+                         "deny": {"type": "plain_text", "text": "Cancel"}}},
             {"type": "button", "action_id": "reject", "style": "danger", "value": t.id,
-             "text": {"type": "plain_text", "text": "Afvis"}}]})
+             "text": {"type": "plain_text", "text": "Reject"}}]})
     blocks.append(_status_block(t, note))
     return blocks
 
@@ -176,8 +177,8 @@ class SlackApprovals:
     def __init__(self, proxy, cases, api: SlackApi, *, channel: str, approvers: set[str], signing_secret: str,
                  clock: Callable[[], float] = time.time):
         self.proxy, self.cases, self.api = proxy, cases, api
-        # Slack-ID -> brugernavn i poolicy (eller None). Med et brugernavn gælder godkendelsen som den
-        # bruger: man kan ikke godkende sin egen agents handling, og den tæller som et navngivet øje.
+        # Slack ID -> poolicy username (or None). With a username the approval counts as that
+        # user: you cannot approve your own agent's action, and it counts as a named pair of eyes.
         self.approvers: dict[str, str | None] = (dict(approvers) if isinstance(approvers, dict)
                                                  else {a: None for a in approvers})
         self.channel, self.secret, self.clock = channel, signing_secret, clock
@@ -185,19 +186,19 @@ class SlackApprovals:
         self.db.execute("CREATE TABLE IF NOT EXISTS slack_messages (ticket_id TEXT PRIMARY KEY, channel TEXT, "
                         "ts TEXT, shown_status TEXT)")
 
-    # Køen -> Slack
+    # The queue -> Slack
 
     def sync(self) -> None:
-        self.proxy.queue.pending(self.clock())          # markerer udløbne sager
+        self.proxy.queue.pending(self.clock())          # marks expired tickets
         posted = {r["ticket_id"]: r for r in self.db.execute("SELECT * FROM slack_messages")}
         for row in self.db.execute("SELECT id FROM tickets ORDER BY seq").fetchall():
             t = self.proxy.queue.get(row["id"])
             msg = posted.get(t.id)
             if msg is None:
                 if t.status != "pending":
-                    continue                            # afgjort før Slack så den
+                    continue                            # decided before Slack saw it
                 res = self.api.call("chat.postMessage", {"channel": self.channel, "blocks": ticket_blocks(t),
-                                                         "text": f"Refusion til godkendelse: {t.id}"})
+                                                         "text": f"Refund for approval: {t.id}"})
                 self.db.execute("INSERT INTO slack_messages VALUES (?,?,?,?)", (t.id, res["channel"], res["ts"], t.status))
                 self.proxy.audit.append("slack_posted", ticket_id=t.id)
             elif msg["shown_status"] != t.status:
@@ -232,7 +233,7 @@ class SlackApprovals:
                                     code="NOT_AN_APPROVER")
             self.api.respond(payload.get("response_url", ""), {
                 "response_type": "ephemeral", "replace_original": False,
-                "text": "Du er ikke på listen over godkendere. Intet er sket."})
+                "text": "You are not on the list of approvers. Nothing happened."})
             return 200, ""
 
         approver = Approver(self.approvers[user] or f"slack:{user}", "human")
@@ -242,7 +243,7 @@ class SlackApprovals:
         if kind == "approve":
             result = self.proxy.approve(ticket_id, approver, self.cases.load(self.proxy, ticket.case_id))
         else:
-            result = self.proxy.reject(ticket_id, approver, "afvist i Slack")
+            result = self.proxy.reject(ticket_id, approver, "rejected in Slack")
 
         note = ("" if result.get("status") in ("executed", "rejected") else
                 result.get("message", "") if result.get("code") == "SECOND_APPROVAL_REQUIRED" else
@@ -251,10 +252,10 @@ class SlackApprovals:
         channel = msg["channel"] if msg else payload.get("channel", {}).get("id", self.channel)
         ts = msg["ts"] if msg else payload.get("container", {}).get("message_ts", "")
         if ts:
-            try:     # afgørelsen er truffet; en fejl i Slack må ikke ligne, at den ikke er
+            try:     # the decision is made; a Slack error must not look as if it was not
                 self._update(self.proxy.queue.get(ticket_id), channel, ts, note)
             except Exception as exc:
-                print(f"kunne ikke opdatere Slack-beskeden: {exc}", file=sys.stderr)
+                print(f"could not update the Slack message: {exc}", file=sys.stderr)
         return 200, ""
 
 
@@ -268,8 +269,8 @@ def serve(app: SlackApprovals, host: str, port: int, sync_every: float = 3.0,
             body = self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 100_000))
             try:
                 code, text = app.handle_interaction(dict(self.headers), body)
-            except Exception as exc:             # fail closed: intet udført, Slack får en fejl
-                print(f"fejl: {type(exc).__name__}: {exc}", file=sys.stderr)
+            except Exception as exc:             # fail closed: nothing executed, Slack gets an error
+                print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
                 code, text = 500, "error"
             self.send_response(code)
             self.end_headers()
@@ -281,26 +282,26 @@ def serve(app: SlackApprovals, host: str, port: int, sync_every: float = 3.0,
     Handler.timeout = CLIENT_TIMEOUT
     server = make_server((host, port), Handler, db=app.proxy.db)
     scheme = "https" if enable_tls(server, *tls) else "http"
-    print(f"Lytter på {scheme}://{host}:{port}/slack/interactions · synkroniserer køen hvert {sync_every:g}. sekund")
+    print(f"Listening on {scheme}://{host}:{port}/slack/interactions · syncing the queue every {sync_every:g} seconds")
 
-    def sync_loop() -> None:     # i sin egen tråd, så klik fra Slack besvares, mens køen synkroniseres
+    def sync_loop() -> None:     # in its own thread, so clicks from Slack are answered while the queue syncs
         while True:
             try:
                 app.sync()
             except Exception as exc:
-                print(f"sync fejlede: {type(exc).__name__}: {exc}", file=sys.stderr)
+                print(f"sync failed: {type(exc).__name__}: {exc}", file=sys.stderr)
             time.sleep(sync_every)
 
     threading.Thread(target=sync_loop, name="slack-sync", daemon=True).start()
     server.serve_forever()
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="poolicy: godkendelser i Slack")
+    ap = argparse.ArgumentParser(description="poolicy: approvals in Slack")
     ap.add_argument("--db", required=True)
-    ap.add_argument("--channel", required=True, help="Kanal-ID, fx C0123ABCD")
+    ap.add_argument("--channel", required=True, help="Channel ID, e.g. C0123ABCD")
     ap.add_argument("--approvers", required=True, nargs="+",
-                    help="Slack-bruger-ID'er, der må godkende. Skriv U0123=anna for at knytte ID'et til "
-                         "brugeren anna i poolicy; det kræves for sager med fire øjne")
+                    help="Slack user IDs that may approve. Write U0123=anna to link the ID to "
+                         "the poolicy user anna; this is required for four-eyes tickets")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=3000)
     ap.add_argument("--policy")
@@ -308,7 +309,7 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     token, secret = os.environ.get("SLACK_BOT_TOKEN"), os.environ.get("SLACK_SIGNING_SECRET")
     if not token or not secret:
-        raise SystemExit("Sæt SLACK_BOT_TOKEN og SLACK_SIGNING_SECRET i denne terminal først.")
+        raise SystemExit("Set SLACK_BOT_TOKEN and SLACK_SIGNING_SECRET in this terminal first.")
     proxy, cases = build_proxy(a.db, policy_path=a.policy)
     app = SlackApprovals(proxy, cases, SlackApi(token), channel=a.channel, approvers=dict((x.split("=", 1) + [None])[:2] for x in a.approvers),
                          signing_secret=secret)

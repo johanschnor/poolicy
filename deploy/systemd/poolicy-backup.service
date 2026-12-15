@@ -1,5 +1,5 @@
 [Unit]
-Description=poolicy: backup af database og audit-log
+Description=poolicy: backup of the database and audit log
 
 [Service]
 Type=oneshot

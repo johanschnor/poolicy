@@ -1,4 +1,4 @@
-"""Policy-as-code: reglerne ligger i en versioneret fil, ikke i modellens skøn (§5, §14)."""
+"""Policy as code: the rules live in a versioned file, not in the model's judgement (§5, §14)."""
 
 from __future__ import annotations
 
@@ -20,9 +20,9 @@ class Policy:
     min_reason_length: int
     approval_ttl_hours: int
     forbidden_argument_keys: frozenset
-    detect_names: bool = True          # navne i fritekst (names.py); slå kun fra med god grund
-    detect_prose: bool = True          # adresser og helbredsord i fritekst (sensitive.py)
-    # Fire øjne: to forskellige navngivne mennesker skal godkende (ud over den, der bad om det).
+    detect_names: bool = True          # names in free text (names.py); turn off only for a good reason
+    detect_prose: bool = True          # addresses and health terms in free text (sensitive.py)
+    # Four eyes: two different named humans must approve (besides the one who asked for it).
     four_eyes_refund_above_ore: int | None = None
     four_eyes_tools: frozenset = frozenset()
 
@@ -48,7 +48,7 @@ def load_policy(path: str | Path = DEFAULT_POLICY_PATH) -> Policy:
 
 
 def format_dkk(ore: int) -> str:
-    """500000 -> '5.000,00 DKK' (dansk notation, kun til visning for mennesker)."""
+    """500000 -> 'DKK 5,000.00' (for display to humans only)."""
     sign = "-" if ore < 0 else ""
     kr, o = divmod(abs(ore), 100)
-    return f"{sign}{kr:,}".replace(",", ".") + f",{o:02d} DKK"
+    return f"{sign}DKK {kr:,}.{o:02d}"

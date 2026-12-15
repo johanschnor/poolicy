@@ -1,10 +1,10 @@
-"""Varig tilstand i én SQLite-fil, delt mellem MCP-serveren og godkendelses-CLI'en.
+"""Durable state in one SQLite file, shared between the MCP server and the approval CLI.
 
-Erstatter de rene hukommelsesklasser, så en sag kan ligge i kø, mens et menneske
-godkender den fra en anden proces. Kun stdlib (sqlite3).
+Replaces the pure in-memory classes, so a ticket can wait in the queue while a human
+approves it from another process. Stdlib only (sqlite3).
 
-Tabellerne er proxyens og menneskers. Agenten må aldrig kunne læse filen direkte;
-se README ("Proxyen foran Claude Code, Codex m.fl.").
+The tables belong to the proxy and to people. The agent must never be able to read the file directly;
+see README ("The proxy in front of Claude Code, Codex and others").
 """
 
 from __future__ import annotations
@@ -46,34 +46,34 @@ CREATE TABLE IF NOT EXISTS cases (
 
 
 def _open(path: str | Path) -> sqlite3.Connection:
-    db = sqlite3.connect(str(path), timeout=30, isolation_level=None)   # autocommit; BEGIN ved behov
+    db = sqlite3.connect(str(path), timeout=30, isolation_level=None)   # autocommit; BEGIN when needed
     db.row_factory = sqlite3.Row
-    db.execute("PRAGMA secure_delete=ON")   # slettet indhold overskrives, så det ikke kan findes i filen bagefter
+    db.execute("PRAGMA secure_delete=ON")   # deleted content is overwritten, so it cannot be found in the file afterwards
     return db
 
 
 def connect(path: str | Path) -> sqlite3.Connection:
     p = Path(path)
     if str(path) != ":memory:" and not p.exists():
-        # Ny database oprettes med 0600 uanset umask; SQLite giver -wal og -shm samme rettigheder.
+        # A new database is created as 0600 whatever the umask; SQLite gives -wal and -shm the same permissions.
         os.close(os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
     db = _open(path)
-    db.execute("PRAGMA journal_mode=WAL")   # læsere og én skriver samtidig; gemmes i filen
+    db.execute("PRAGMA journal_mode=WAL")   # readers and one writer at the same time; stored in the file
     db.executescript(SCHEMA)
     cols = {r["name"] for r in db.execute("PRAGMA table_info(cases)")}
-    if "scopes" not in cols:     # databaser fra før forbindelserne
+    if "scopes" not in cols:     # databases from before connectors
         db.execute("ALTER TABLE cases ADD COLUMN scopes TEXT NOT NULL DEFAULT '{}'")
-    if "approvals" not in {r["name"] for r in db.execute("PRAGMA table_info(tickets)")}:   # før fire øjne
+    if "approvals" not in {r["name"] for r in db.execute("PRAGMA table_info(tickets)")}:   # before four eyes
         db.execute("ALTER TABLE tickets ADD COLUMN approvals TEXT NOT NULL DEFAULT '[]'")
     return db
 
 
 class ThreadLocalDB:
-    """Én SQLite-forbindelse pr. tråd, så serverne kan svare flere på én gang.
+    """One SQLite connection per thread, so the servers can answer several at once.
 
-    En sqlite3-forbindelse må ikke deles mellem tråde. Hver tråd får sin egen, præcis som hver
-    proces altid har haft sin egen; transaktioner (BEGIN IMMEDIATE) og compare-and-swap virker derfor
-    som mellem processer. En forbindelse lukkes, når dens tråd slutter."""
+    A sqlite3 connection must not be shared between threads. Each thread gets its own, just as each
+    process always had its own; transactions (BEGIN IMMEDIATE) and compare-and-swap therefore work
+    as they do between processes. A connection is closed when its thread ends."""
 
     def __init__(self, path: str | Path, first: sqlite3.Connection):
         self.path = str(path)
@@ -93,7 +93,7 @@ class ThreadLocalDB:
         return self._conn().executescript(sql)
 
     def release_thread(self) -> None:
-        """Luk denne tråds forbindelse (kaldes, når en forespørgsel er færdig)."""
+        """Close this thread's connection (called when a request is done)."""
         self.close()
 
     def close(self) -> None:
@@ -132,10 +132,10 @@ class SqliteOrders:
 
 
 class LedgerPayments:
-    """Betalings-adapter, der kun bogfører i databasen. Ingen penge flytter sig.
+    """Payment adapter that only books in the database. No money moves.
 
-    En rigtig udbyder (Stripe, Adyen, MobilePay ...) kobles på ved at skrive en klasse med
-    samme refund()-metode, der sender idempotency_key videre til udbyderens API."""
+    A real provider (Stripe, Adyen, MobilePay ...) is plugged in by writing a class with
+    the same refund() method that passes idempotency_key on to the provider's API."""
 
     def __init__(self, db: sqlite3.Connection, orders: SqliteOrders):
         self.db, self.orders = db, orders
@@ -214,8 +214,8 @@ class SqliteApprovalQueue:
                         (t.status, t.decided_by, self.c.enc(json.dumps(t.result), "tickets.result"), t.id))
 
     def add_approval(self, t: Ticket, approver_id: str) -> bool:
-        """Tilføj en godkendelse, hvis ingen andre har ændret sagen imens (dashboard, Slack og admin
-        er hver sin proces). Ellers kunne to samtidige første godkendelser blive til to."""
+        """Add an approval if nobody else has changed the ticket in the meantime (dashboard, Slack and admin
+        are separate processes). Otherwise two concurrent first approvals could become two."""
         new = t.approvals + [approver_id]
         cur = self.db.execute("UPDATE tickets SET approvals=? WHERE id=? AND status='pending' AND approvals=?",
                               (json.dumps(new), t.id, json.dumps(t.approvals)))
@@ -235,7 +235,7 @@ class SqliteApprovalQueue:
 
 
 class SqliteCases:
-    """Sager oprettes af systemet/et menneske, aldrig af agenten."""
+    """Cases are created by the system or a human, never by the agent."""
 
     def __init__(self, db: sqlite3.Connection, cipher: FieldCipher | None = None):
         self.db, self.c = db, cipher or FieldCipher()
@@ -251,10 +251,10 @@ class SqliteCases:
         return self.c.dec(r["message"], "cases.message") if r else ""
 
     def load(self, proxy, case_id: str) -> CaseContext:
-        """Genskaber sagen med samme tokens: proxy.open_case registrerer værdier i fast rækkefølge."""
+        """Rebuilds the case with the same tokens: proxy.open_case registers values in a fixed order."""
         r = self.db.execute("SELECT * FROM cases WHERE case_id=?", (case_id,)).fetchone()
         if r is None:
-            raise KeyError(f"Sagen {case_id} findes ikke. Opret den med: python3 -m poolicy.admin open-case")
+            raise KeyError(f"The case {case_id} does not exist. Create it with: python3 -m poolicy.admin open-case")
         case = proxy.open_case(case_id, r["customer_id"], json.loads(r["order_ids"]),
                                json.loads(self.c.dec(r["scopes"], "cases.scopes")))
         case.write_actions = r["write_actions"]
@@ -274,10 +274,10 @@ class SqliteCases:
 
 def build_proxy(db_path: str | Path, *, policy_path: str | Path | None = None, audit_path: str | Path | None = None,
                 config_path: str | Path | None = None, connectors: tuple | None = None):
-    """Proxy med varig tilstand. Audit-loggen ligger som standard ved siden af databasen.
+    """Proxy with durable state. The audit log lives next to the database by default.
 
-    Forbindelser læses fra config_path, POOLICY_CONFIG eller <db>.config.json (se connectors/config.py).
-    Alle processer (MCP-server, admin, Slack, dashboard) bruger samme fil og ser derfor samme værktøjer."""
+    Connectors are read from config_path, POOLICY_CONFIG or <db>.config.json (see connectors/config.py).
+    All processes (MCP server, admin, Slack, dashboard) use the same file and therefore see the same tools."""
     from .audit import AuditLog
     from .connectors.config import load_config
     from .policy import DEFAULT_POLICY_PATH, load_policy
@@ -290,12 +290,12 @@ def build_proxy(db_path: str | Path, *, policy_path: str | Path | None = None, a
     db: Any = connect(db_path)
     if str(db_path) != ":memory:":
         db = ThreadLocalDB(db_path, db)
-    cipher = from_env()            # uden POOLICY_DB_KEY: ingen kryptering (doctor melder det)
+    cipher = from_env()            # without POOLICY_DB_KEY: no encryption (doctor reports it)
     check_startup(db, cipher)
     cfg = load_config(db_path, config_path)
     orders: Any = SqliteOrders(db, cipher)
     payments: Any = LedgerPayments(db, orders)
-    if cfg.shopify is not None:          # Shopify er kilden til ordrer og refusioner
+    if cfg.shopify is not None:          # Shopify is the source of orders and refunds
         orders, payments = cfg.shopify.orders(), cfg.shopify.payments()
     audit = AuditLog(audit_path or Path(db_path).with_suffix(".audit.jsonl"))
     proxy = GuardrailProxy(policy=load_policy(policy_path or DEFAULT_POLICY_PATH), orders=orders,
@@ -303,6 +303,6 @@ def build_proxy(db_path: str | Path, *, policy_path: str | Path | None = None, a
                            state=SqliteProxyState(db, cipher), connectors=connectors if connectors is not None else cfg.connectors)
     proxy.db, proxy.cipher = db, cipher
     if str(db_path) != ":memory:":
-        # Skrivende handlinger én ad gangen på tværs af tråde og processer, der deler databasen.
+        # Write actions one at a time across threads and processes that share the database.
         proxy.action_lock = ActionLock(str(db_path) + ".lock")
     return proxy, SqliteCases(db, cipher)

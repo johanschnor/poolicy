@@ -1,1 +1,1 @@
-"""Forbindelser til virksomhedens systemer. Se base.py."""
+"""Connectors to the company's systems. See base.py."""

@@ -1,5 +1,5 @@
 [Unit]
-Description=poolicy: web-dashboard til godkendelser
+Description=poolicy: web dashboard for approvals
 After=network-online.target
 Wants=network-online.target
 

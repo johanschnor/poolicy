@@ -1,5 +1,5 @@
 [Unit]
-Description=poolicy: MCP over HTTP med login (agenternes eneste vej til data)
+Description=poolicy: MCP over HTTP with login (the agents' only path to data)
 After=network-online.target
 Wants=network-online.target
 

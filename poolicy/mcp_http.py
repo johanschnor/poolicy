@@ -1,17 +1,17 @@
-"""MCP over HTTP med login: poolicy som central server for Claude.ai, Claude Desktop, Claude Code, Codex m.fl.
+"""MCP over HTTP with login: poolicy as a central server for Claude.ai, Claude Desktop, Claude Code, Codex and others.
 
-    python3 -m poolicy.mcp_http --db ~/poolicy-data/poolicy.db --public-url https://poolicy.firma.dk
+    python3 -m poolicy.mcp_http --db ~/poolicy-data/poolicy.db --public-url https://poolicy.example.com
 
-Transport: MCP Streamable HTTP på /mcp (JSON-svar, ingen SSE-strøm).
-Login, to veje:
-  * OAuth 2.1 med PKCE og dynamisk klientregistrering. Klienten (fx Claude.ai) sender brugeren
-    til /authorize, hvor vedkommende logger ind og vælger sagen. Det er sådan Claude.ai-connectors virker.
-  * API-tokens udstedt med `python3 -m poolicy.admin issue-token` til fx Claude Code og Codex.
-Hvert token er bundet til én bruger og én sag. Agenten kan ikke skifte sag.
+Transport: MCP Streamable HTTP on /mcp (JSON replies, no SSE stream).
+Login, two ways:
+  * OAuth 2.1 with PKCE and dynamic client registration. The client (e.g. Claude.ai) sends the user
+    to /authorize, where they sign in and choose the case. This is how Claude.ai connectors work.
+  * API tokens issued with `python3 -m poolicy.admin issue-token` for e.g. Claude Code and Codex.
+Every token is bound to one user and one case. The agent cannot switch cases.
 
-TLS: serveren taler HTTP og lytter som standard kun på 127.0.0.1. Læg den bag en reverse proxy
-eller tunnel med HTTPS (Caddy, nginx, cloudflared). Tokens må aldrig sendes over ren HTTP på et netværk.
-Kun stdlib.
+TLS: the server speaks HTTP and by default only listens on 127.0.0.1. Put it behind a reverse proxy
+or tunnel with HTTPS (Caddy, nginx, cloudflared), or use --tls-cert/--tls-key. Tokens must never travel over plain HTTP on a network.
+Stdlib only.
 """
 
 from __future__ import annotations
@@ -57,7 +57,7 @@ class App:
         self._tools: dict[tuple[str, str], CaseTools] = {}
         self._sessions: dict[str, tuple[str, str]] = {}
         self._pending: dict[str, dict[str, Any]] = {}
-        self._lock = threading.Lock()      # de tre ordbøger ovenfor deles af alle forespørgsler
+        self._lock = threading.Lock()      # the three dicts above are shared by all requests
 
     @staticmethod
     def _origin(url: str) -> str:
@@ -71,7 +71,7 @@ class App:
         if t is not None:
             return t
         from .mcp_server import CASE_LOCKS
-        with CASE_LOCKS(p.case_id):        # to første kald i samme sag må ikke begge indlæse den
+        with CASE_LOCKS(p.case_id):        # two first calls in the same case must not both load it
             with self._lock:
                 t = self._tools.get(key)
             if t is None:
@@ -105,8 +105,8 @@ class App:
         uris = body.get("redirect_uris")
         if not isinstance(uris, list) or not uris or not all(isinstance(u, str) and _valid_redirect(u) for u in uris):
             return 400, {"error": "invalid_redirect_uri",
-                         "error_description": "redirect_uris skal være https eller http://localhost"}
-        name = str(body.get("client_name") or "ukendt klient")
+                         "error_description": "redirect_uris must be https or http://localhost"}
+        name = str(body.get("client_name") or "unknown client")
         cid = self.auth.register_client(name, uris)
         self.audit("oauth_client_registered", client_id=cid, name=name[:100],
                    redirect_hosts=sorted({urllib.parse.urlsplit(u).netloc for u in uris}))
@@ -118,11 +118,11 @@ class App:
         cid, redirect = q.get("client_id", ""), q.get("redirect_uri", "")
         allowed = self.auth.client_redirects(cid)
         if allowed is None or redirect not in allowed:
-            return 400, page("Ugyldig anmodning", "<p>Ukendt klient eller redirect-adresse. Intet er sket.</p>")
+            return 400, page("Invalid request", "<p>Unknown client or redirect address. Nothing happened.</p>")
         if q.get("response_type") != "code" or q.get("code_challenge_method") != "S256" or not q.get("code_challenge"):
-            return 400, page("Ugyldig anmodning", "<p>Klienten skal bruge PKCE (S256).</p>")
+            return 400, page("Invalid request", "<p>The client must use PKCE (S256).</p>")
         if q.get("resource") and q["resource"].rstrip("/") != self.resource:
-            return 400, page("Ugyldig anmodning", "<p>Anmodningen gælder en anden server.</p>")
+            return 400, page("Invalid request", "<p>The request is for a different server.</p>")
         req = secrets.token_urlsafe(24)
         with self._lock:
             self._gc_pending()
@@ -133,22 +133,22 @@ class App:
         with self._lock:
             pend = self._pending.get(form.get("req", ""))
         if pend is None:
-            return 400, page("Udløbet", "<p>Login-siden er udløbet. Start forbindelsen forfra.</p>"), None
+            return 400, page("Expired", "<p>The sign-in page has expired. Start the connection again.</p>"), None
         user, case_id = form.get("username", "").strip(), form.get("case_id", "").strip()
         client_name = self._client_name(pend["client_id"])
         host = urllib.parse.urlsplit(pend["redirect_uri"]).netloc
         if self.auth.locked_out(user):
             self.audit("login_locked_out", username=user)
-            return 429, login_form(form["req"], client_name, host, "For mange forsøg. Vent 15 minutter."), None
+            return 429, login_form(form["req"], client_name, host, "Too many attempts. Wait 15 minutes."), None
         if not self.auth.login(user, form.get("password", "")):
             self.audit("login_failed", username=user)
-            return 401, login_form(form["req"], client_name, host, "Forkert brugernavn eller adgangskode."), None
+            return 401, login_form(form["req"], client_name, host, "Wrong username or password."), None
         if not self.auth.has_access(user, case_id):
             self.audit("login_case_denied", username=user, case_id=case_id)
-            return 403, login_form(form["req"], client_name, host, f"Du har ikke adgang til sagen {html.escape(case_id)}."), None
-        with self._lock:      # kun én kode pr. login-side, også ved to samtidige indsendelser
+            return 403, login_form(form["req"], client_name, host, f"You do not have access to the case {html.escape(case_id)}."), None
+        with self._lock:      # only one code per sign-in page, even with two concurrent submissions
             if self._pending.pop(form["req"], None) is None:
-                return 400, page("Udløbet", "<p>Login-siden er udløbet. Start forbindelsen forfra.</p>"), None
+                return 400, page("Expired", "<p>The sign-in page has expired. Start the connection again.</p>"), None
         code = self.auth.issue_code(client_id=pend["client_id"], redirect_uri=pend["redirect_uri"],
                                     challenge=pend["code_challenge"], username=user, case_id=case_id)
         self.audit("login_succeeded", username=user, case_id=case_id, client_id=pend["client_id"])
@@ -176,7 +176,7 @@ class App:
 
     def _client_name(self, cid: str) -> str:
         r = self.auth.db.execute("SELECT name FROM oauth_clients WHERE client_id=?", (cid,)).fetchone()
-        return r["name"] if r else "ukendt klient"
+        return r["name"] if r else "unknown client"
 
     def _gc_pending(self) -> None:
         cutoff = time.time() - PENDING_TTL
@@ -211,7 +211,7 @@ class App:
             with self._lock:
                 owner = self._sessions.get(sid)
             if owner is None:
-                return 404, {}, None                       # klienten skal initialisere igen
+                return 404, {}, None                       # the client must initialise again
             if owner != (p.username, p.case_id):
                 return 403, {}, None
         reply = handle_jsonrpc(msg, self.tools_for(p))
@@ -236,7 +236,7 @@ class App:
 # ---------- HTML ----------
 
 def page(title: str, body: str) -> str:
-    return f"""<!DOCTYPE html><html lang="da"><head><meta charset="utf-8">
+    return f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>{html.escape(title)} · poolicy</title>
 <style>body{{font:16px/1.5 system-ui,sans-serif;max-width:26rem;margin:4rem auto;padding:0 1rem;color:#1a1a1a}}
 label{{display:block;margin-top:1rem;font-weight:600}}input{{width:100%;padding:.5rem;font:inherit;box-sizing:border-box}}
@@ -247,16 +247,16 @@ button{{margin-top:1.5rem;width:100%;padding:.6rem;font:inherit;font-weight:600;
 
 def login_form(req: str, client: str, host: str, error: str = "") -> str:
     err = f'<p class="err">{error}</p>' if error else ""
-    return page("Log ind på poolicy", f"""{err}
-<p><b>{html.escape(client)}</b> ({html.escape(host)}) beder om adgang til én sag gennem poolicy.
-Agenten ser kun sagens data med persondata skjult, og alt over grænserne kræver godkendelse.</p>
+    return page("Sign in to poolicy", f"""{err}
+<p><b>{html.escape(client)}</b> ({html.escape(host)}) is asking for access to one case through poolicy.
+The agent only sees the case's data with personal data hidden, and anything over the limits needs approval.</p>
 <form method="post" action="/authorize">
 <input type="hidden" name="req" value="{html.escape(req)}">
-<label for="u">Brugernavn</label><input id="u" name="username" autocomplete="username" required>
-<label for="p">Adgangskode</label><input id="p" name="password" type="password" autocomplete="current-password" required>
-<label for="c">Sag</label><input id="c" name="case_id" placeholder="fx CASE-1" required>
-<button type="submit">Log ind og giv adgang</button></form>
-<p class="muted">Adgangen gælder kun den sag, du vælger, og kan trækkes tilbage af en administrator.</p>""")
+<label for="u">Username</label><input id="u" name="username" autocomplete="username" required>
+<label for="p">Password</label><input id="p" name="password" type="password" autocomplete="current-password" required>
+<label for="c">Case</label><input id="c" name="case_id" placeholder="e.g. CASE-1" required>
+<button type="submit">Sign in and grant access</button></form>
+<p class="muted">Access only applies to the case you choose, and can be withdrawn by an administrator.</p>""")
 
 
 # ---------- HTTP ----------
@@ -341,7 +341,7 @@ def make_handler(app: App):
                 if path == "/token":
                     return self._send(*app.token(self._form(body)))
             except Exception as exc:     # fail closed
-                print(f"fejl: {type(exc).__name__}: {exc}", file=sys.stderr)
+                print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
                 return self._send(500, {"error": "server_error"})
             return self._send(404, {"error": "not_found"})
 
@@ -350,32 +350,32 @@ def make_handler(app: App):
                 return self._send(404, {"error": "not_found"})
             return self._send(app.end_session(self._headers()))
 
-        def log_message(self, fmt, *args):   # ingen tokens eller forespørgsler i loggen
+        def log_message(self, fmt, *args):   # no tokens or queries in the log
             print(f"{self.command} {self.path.partition('?')[0]} -> {args[1] if len(args) > 1 else ''}", file=sys.stderr)
 
     return Handler
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="poolicy: MCP over HTTP med login")
+    ap = argparse.ArgumentParser(description="poolicy: MCP over HTTP with login")
     ap.add_argument("--db", required=True)
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8765)
-    ap.add_argument("--public-url", help="Adressen klienter bruger, fx https://poolicy.firma.dk (standard: http://host:port)")
-    ap.add_argument("--allow-origin", action="append", default=[], help="Ekstra tilladt Origin-header")
+    ap.add_argument("--public-url", help="The address clients use, e.g. https://poolicy.example.com (default: http://host:port)")
+    ap.add_argument("--allow-origin", action="append", default=[], help="Extra allowed Origin header")
     ap.add_argument("--policy")
     add_tls_args(ap)
     a = ap.parse_args(argv)
     scheme = "https" if a.tls_cert else "http"
     public = a.public_url or f"{scheme}://{a.host}:{a.port}"
     if not public.startswith("https://") and a.host not in ("127.0.0.1", "localhost", "::1"):
-        print("Advarsel: tokens sendes uden HTTPS. Brug --tls-cert/--tls-key eller en TLS-proxy foran.", file=sys.stderr)
+        print("Warning: tokens are sent without HTTPS. Use --tls-cert/--tls-key or a TLS proxy in front.", file=sys.stderr)
     app = App(a.db, public, policy_path=a.policy, allowed_origins=tuple(a.allow_origin))
     handler = make_handler(app)
     handler.timeout = CLIENT_TIMEOUT
     server = make_server((a.host, a.port), handler, db=app.proxy.db)
     enable_tls(server, a.tls_cert, a.tls_key)
-    print(f"poolicy MCP: {public}/mcp  (lytter på {a.host}:{a.port})", flush=True)
+    print(f"poolicy MCP: {public}/mcp  (listening on {a.host}:{a.port})", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

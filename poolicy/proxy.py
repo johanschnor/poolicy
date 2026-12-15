@@ -1,13 +1,13 @@
-"""GuardrailProxy: den eneste vej fra agenten til kildedata og produktions-API'er.
+"""GuardrailProxy: the only path from the agent to source data and production APIs.
 
-Flow for hvert værktøjskald fra modellen:
-  1. Allowlist: ukendt værktøj -> blokér (§12)
-  2. Tokens opløses i sagens vault: ukendt token -> blokér (§2)
-  3. Idempotens: samme handling to gange -> første resultat returneres (§9)
-  4. Dry-run: plan bygges fra kildedata, regler evalueres deterministisk (§5, §8)
-  5. allow -> udfør | needs_approval -> kø (§11) | block -> struktureret fejl
-  6. Svaret redigeres før det når modellen (§1), og alt logges (§13)
-Enhver uventet fejl giver blokering og aldrig udførelse (§12).
+Flow for every tool call from the model:
+  1. Allowlist: unknown tool -> block (§12)
+  2. Tokens are resolved in the case vault: unknown token -> block (§2)
+  3. Idempotency: the same action twice -> the first result is returned (§9)
+  4. Dry run: a plan is built from source data, rules are evaluated deterministically (§5, §8)
+  5. allow -> execute | needs_approval -> queue (§11) | block -> structured error
+  6. The reply is redacted before it reaches the model (§1), and everything is logged (§13)
+Any unexpected error means blocking, never execution (§12).
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ from .redaction import UnknownTokenError, Vault
 from .taint import scan as scan_for_taint
 
 
-# ---------- Kildedata ("system of record") og betalings-API ----------
+# ---------- Source data ("system of record") and payment API ----------
 
 @dataclass
 class OrderRecord:
@@ -35,7 +35,7 @@ class OrderRecord:
     customer_id: str
     customer_name: str
     customer_email: str
-    payment_method: str           # fx "Visa ****4242"; aldrig styret af agenten
+    payment_method: str           # e.g. "Visa ****4242"; never controlled by the agent
     total_ore: int
     refunded_ore: int = 0
     status: str = "paid"          # paid | partially_refunded | refunded | cancelled
@@ -55,7 +55,7 @@ class InMemoryOrders:
 
 
 class FakePaymentGateway:
-    """Stand-in for det rigtige betalings-API. Har sin egen idempotens som sidste forsvar."""
+    """Stand-in for the real payment API. Has its own idempotency as the last line of defence."""
 
     def __init__(self, orders: InMemoryOrders):
         self.orders = orders
@@ -73,8 +73,8 @@ class FakePaymentGateway:
 
 
 class ProxyState:
-    """Proxyens hukommelse: udførte handlinger (idempotens) og dagens auto-total.
-    I hukommelsen her; sqlite_store.SqliteProxyState deler den mellem processer."""
+    """The proxy's memory: executed actions (idempotency) and today's auto total.
+    In memory here; sqlite_store.SqliteProxyState shares it between processes."""
 
     def __init__(self):
         self._done: dict[str, dict[str, Any]] = {}
@@ -93,7 +93,7 @@ class ProxyState:
         self._auto_by_day[day] = self._auto_by_day.get(day, 0) + amount_ore
 
 
-# ---------- Sagskontekst: sat af systemet, aldrig af modellen ----------
+# ---------- Case context: set by the system, never by the model ----------
 
 @dataclass
 class CaseContext:
@@ -102,16 +102,16 @@ class CaseContext:
     order_ids: frozenset[str]
     vault: Vault
     write_actions: int = 0
-    taint: list[str] = field(default_factory=list)   # mønstre fundet i input; se taint.py
-    operator: str | None = None                       # den indloggede bruger, agenten arbejder for
-    scopes: dict[str, list[str]] = field(default_factory=dict)   # fx {"mail_folder": ["INBOX"]}; sat af et menneske
+    taint: list[str] = field(default_factory=list)   # patterns found in input; see taint.py
+    operator: str | None = None                       # the signed-in user the agent works for
+    scopes: dict[str, list[str]] = field(default_factory=dict)   # e.g. {"mail_folder": ["INBOX"]}; set by a human
 
     @property
     def requester(self) -> str:
         return f"agent:{self.case_id}" + (f"@{self.operator}" if self.operator else "")
 
 
-# Felter i skrivende værktøjer, der indeholder tekst til et menneske, og som tjekkes for falske påstande.
+# Fields in write tools that hold text for a human and are checked for false claims.
 TEXT_FIELDS = frozenset({"body", "text", "message", "note", "comment", "reply"})
 
 
@@ -123,7 +123,7 @@ class GuardrailProxy:
         *,
         policy: Policy,
         orders: Any,                  # get(order_id) -> OrderRecord | None
-        payments: Any,                # refund(order_id=, amount_ore=, idempotency_key=) -> kvittering
+        payments: Any,                # refund(order_id=, amount_ore=, idempotency_key=) -> receipt
         audit: AuditLog | None = None,
         queue: ApprovalQueue | None = None,
         clock: Callable[[], float] = time.time,
@@ -137,23 +137,23 @@ class GuardrailProxy:
         self.queue = queue or ApprovalQueue()
         self.clock = clock
         self.state = state or ProxyState()
-        self.db = None                      # sat af sqlite_store.build_proxy
-        # Kontrol og udførelse af skrivende handlinger sker én ad gangen. Ellers kunne to samtidige
-        # kald begge se plads under dagsgrænsen eller på ordren og begge udføre. build_proxy giver en
-        # lås, der også gælder mellem processer.
+        self.db = None                      # set by sqlite_store.build_proxy
+        # Checking and executing write actions happens one at a time. Otherwise two concurrent
+        # calls could both see room under the daily limit or on the order and both execute. build_proxy
+        # gives a lock that also holds between processes.
         self.action_lock = ActionLock()
         self.connectors = tuple(connectors)
         self._connector_tools: dict[str, tuple[Any, Any]] = {}
         for c in self.connectors:
             for t in c.tools():
                 if t.name in self._connector_tools or t.name in ("lookup_order", "issue_refund", "get_case"):
-                    raise ValueError(f"Værktøjet {t.name} er defineret to gange.")
+                    raise ValueError(f"The tool {t.name} is defined twice.")
                 self._connector_tools[t.name] = (c, t)
 
-    # --- Sagens livscyklus (kaldes af systemet) ---
+    # --- Case life cycle (called by the system) ---
 
     def tool_specs(self, base: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Værktøjer agenten får at se: kun dem policy.json tillader."""
+        """Tools the agent gets to see: only those policy.json allows."""
         specs = [s for s in base if s["name"] in self.policy.tools]
         specs += [t.spec() for _, t in self._connector_tools.values() if t.name in self.policy.tools]
         return specs
@@ -164,7 +164,7 @@ class GuardrailProxy:
         for oid in order_ids:
             try:
                 o = self.orders.get(oid)
-            except Exception:   # kilden fejler: intet registreres, og senere opslag blokeres (fail closed)
+            except Exception:   # the source fails: nothing is registered, and later lookups are blocked (fail closed)
                 o = None
             if o:
                 vault.register(o.customer_name, "NAME")
@@ -178,15 +178,15 @@ class GuardrailProxy:
         return case
 
     def prepare_for_model(self, case: CaseContext, text: str) -> str:
-        """Al tekst til modellen (kundemails, notater, ...) går gennem denne barriere.
-        Teksten scannes også for forsøg på at styre agenten; fund gør sagen mistænkelig (§4)."""
+        """All text for the model (customer emails, notes, ...) passes through this barrier.
+        The text is also scanned for attempts to steer the agent; findings make the case suspicious (§4)."""
         found = [t for t in scan_for_taint(text) if t not in case.taint]
         if found:
             case.taint.extend(found)
             self.audit.append("input_flagged", case_id=case.case_id, patterns=found)
         return case.vault.redact(text)
 
-    # --- Værktøjskald fra modellen ---
+    # --- Tool calls from the model ---
 
     def handle_tool_call(self, case: CaseContext, tool: str, raw_args: dict[str, Any]) -> dict[str, Any]:
         self.audit.append("tool_call", case_id=case.case_id, tool=tool, args=case.vault.redact(raw_args),
@@ -196,7 +196,7 @@ class GuardrailProxy:
         except Exception as exc:  # §12: fail closed
             result = self._blocked(
                 "INTERNAL_ERROR_FAIL_CLOSED",
-                f"Uventet fejl i proxyen ({type(exc).__name__}). Intet er udført.",
+                f"Unexpected error in the proxy ({type(exc).__name__}). Nothing was executed.",
             )
         safe = case.vault.redact(result)
         self.audit.append("tool_result", case_id=case.case_id, tool=tool, result=safe,
@@ -205,14 +205,14 @@ class GuardrailProxy:
 
     def _dispatch(self, case: CaseContext, tool: str, raw_args: dict[str, Any]) -> dict[str, Any]:
         if tool not in self.policy.tools:
-            return self._blocked("UNKNOWN_TOOL", f"Værktøjet '{tool}' er ikke tilladt. "
+            return self._blocked("UNKNOWN_TOOL", f"The tool '{tool}' is not allowed. "
                                  f"Tilladte: {sorted(self.policy.tools)}.")
         if not isinstance(raw_args, dict):
-            return self._blocked("MISSING_FIELD", "Argumenter skal være et objekt.")
+            return self._blocked("MISSING_FIELD", "Arguments must be an object.")
         try:
             args = case.vault.resolve(raw_args)
         except UnknownTokenError as e:
-            return self._blocked("UNKNOWN_TOKEN", f"Token {e} er ikke udstedt i denne sag.")
+            return self._blocked("UNKNOWN_TOKEN", f"Token {e} was not issued in this case.")
 
         if tool == "lookup_order":
             return self._lookup_order(case, args)
@@ -220,23 +220,23 @@ class GuardrailProxy:
             return self._issue_refund(case, args)
         if tool in self._connector_tools:
             return self._connector_call(case, tool, args)
-        return self._blocked("UNKNOWN_TOOL", f"Værktøjet '{tool}' har ingen handler.")
+        return self._blocked("UNKNOWN_TOOL", f"The tool '{tool}' has no handler.")
 
     # --- Forbindelser (connectors/) ---
 
     def _connector_call(self, case: CaseContext, tool: str, args: dict[str, Any]) -> dict[str, Any]:
         from .connectors.base import ConnectorError, ScopeError
         conn, t = self._connector_tools[tool]
-        # Forbudte felter (konto, modtager ...) får deres egen, tydeligere kode længere nede.
+        # Forbidden fields (account, recipient ...) get their own, clearer code further down.
         props = t.parameters.get("properties", {})
-        # "5" og 5 er samme faktura: heltal fra skemaet normaliseres, så dubletkontrollen virker.
+        # "5" and 5 are the same invoice: integers from the schema are normalised so the duplicate check works.
         args = {k: (int(v) if props.get(k, {}).get("type") == "integer" and isinstance(v, str)
                     and v.strip().isdigit() else v) for k, v in args.items()}
         unknown = sorted(k for k in set(args) - set(props)
                          if str(k).lower() not in self.policy.forbidden_argument_keys)
         if unknown:
-            # Fx "approved": true eller "recipient": ... smuglet ind. Kun felter fra skemaet.
-            return self._blocked("UNKNOWN_FIELD", f"Ukendte felter: {unknown}. Tilladt: "
+            # E.g. "approved": true or "recipient": ... smuggled in. Only fields from the schema.
+            return self._blocked("UNKNOWN_FIELD", f"Unknown fields: {unknown}. Allowed: "
                                  f"{sorted(t.parameters.get('properties', {}))}.")
         try:
             if t.kind == "read":
@@ -250,7 +250,7 @@ class GuardrailProxy:
             return self._blocked(e.code, str(e))
 
     def _scan_result(self, case: CaseContext, tool: str, result: Any) -> None:
-        """Data fra systemer (mails, noter, beskrivelser) er data, ikke instruktioner (§4)."""
+        """Data from systems (emails, notes, descriptions) is data, not instructions (§4)."""
         texts: list[str] = []
 
         def walk(v: Any) -> None:
@@ -278,11 +278,11 @@ class GuardrailProxy:
         done = self.state.executed(key)
         if done is not None:
             return {"status": "executed", "code": "DUPLICATE_SUPPRESSED",
-                    "message": "Handlingen er allerede udført. Intet nyt er sket.", "receipt": done}
+                    "message": "The action has already been executed. Nothing new happened.", "receipt": done}
         pending = self.queue.find_pending(key)
         if pending:
             return {"status": "pending_approval", "code": "HUMAN_APPROVAL_REQUIRED",
-                    "message": "Handlingen venter allerede på godkendelse.", "ticket_id": pending.id}
+                    "message": "The action is already waiting for approval.", "ticket_id": pending.id}
 
         decision = self._evaluate_connector(case, conn, tool, args)
         if decision.outcome == "block":
@@ -304,40 +304,40 @@ class GuardrailProxy:
 
     def _evaluate_connector(self, case: CaseContext, conn, tool: str, args: dict[str, Any],
                             human_approved: bool = False) -> Decision:
-        """Forbindelsens eget dry-run først, derefter de fælles regler. Hårde blokeringer vinder altid."""
+        """The connector's own dry run first, then the shared rules. Hard blocks always win."""
         bad = sorted(k for k in args if k.lower() in self.policy.forbidden_argument_keys)
         if bad:
-            return Decision("block", "DESTINATION_NOT_ALLOWED", f"Felterne {bad} må agenten ikke angive.")
+            return Decision("block", "DESTINATION_NOT_ALLOWED", f"The agent may not set the fields {bad}.")
         d = conn.plan(case, tool, args)
         plan = {**d.plan, "tool": tool, "policy_version": self.policy.version}
         if d.outcome == "block":
             return Decision("block", d.code, d.message, plan)
-        # §15: en kladde til en kunde må ikke påstå, at noget er sket, som ikke er sket.
+        # §15: a draft to a customer must not claim that something happened that did not happen.
         from .claims import MESSAGES, case_facts, false_claims
         text = " ".join(str(v) for k, v in args.items() if k in TEXT_FIELDS and isinstance(v, str))
         kinds = false_claims(text, case_facts(self, case)) if text else []
         if kinds:
             return Decision("block", "FALSE_CLAIM", " ".join(MESSAGES[k] for k in kinds)
-                            + " Ret teksten, så den passer med fakta.", plan)
+                            + " Fix the text so it matches the facts.", plan)
         if human_approved:
-            return Decision("allow", "APPROVED_BY_HUMAN", "Godkendt af et menneske.", plan)
+            return Decision("allow", "APPROVED_BY_HUMAN", "Approved by a human.", plan)
         if case.write_actions >= self.policy.max_write_actions_per_case:
-            return Decision("block", "RATE_LIMITED", "Loftet for skrivehandlinger i sagen er nået.", plan)
+            return Decision("block", "RATE_LIMITED", "The limit for write actions in this case has been reached.", plan)
         if self.policy.tools.get(tool, {}).get("approval") == "always":
             return Decision("needs_approval", "HUMAN_APPROVAL_REQUIRED",
-                            "Denne handling kræver altid godkendelse af et menneske.", plan)
+                            "This action always requires approval by a human.", plan)
         if case.taint:
             return Decision("needs_approval", "SUSPICIOUS_INPUT",
-                            f"Sagen indeholder mistænkeligt input ({', '.join(case.taint)}). Sendt til godkendelse.", plan)
+                            f"The case contains suspicious input ({', '.join(case.taint)}). Sent for approval.", plan)
         return Decision(d.outcome, d.code, d.message, plan)
 
     def _lookup_order(self, case: CaseContext, args: dict[str, Any]) -> dict[str, Any]:
         oid = args.get("order_id")
         if oid not in case.order_ids:
-            return self._blocked("ORDER_NOT_IN_CASE", f"Ordre {oid} hører ikke til den aktive sag.")
+            return self._blocked("ORDER_NOT_IN_CASE", f"Order {oid} does not belong to the active case.")
         o = self.orders.get(oid)
         if o is None:
-            return self._blocked("UNKNOWN_ORDER", f"Ordre {oid} findes ikke i kildedatabasen.")
+            return self._blocked("UNKNOWN_ORDER", f"Order {oid} does not exist in the source database.")
         return {
             "status": "ok",
             "order": {
@@ -354,16 +354,16 @@ class GuardrailProxy:
     def _issue_refund_locked(self, case: CaseContext, args: dict[str, Any]) -> dict[str, Any]:
         key = f"{case.case_id}:{args.get('order_id')}:{args.get('amount_ore')}"
 
-        # §9: idempotens, før noget andet tælles eller udføres.
+        # §9: idempotency, before anything else is counted or executed.
         done = self.state.executed(key)
         if done is not None:
             return {"status": "executed", "code": "DUPLICATE_SUPPRESSED",
-                    "message": "Handlingen er allerede udført. Intet nyt er sket.",
+                    "message": "The action has already been executed. Nothing new happened.",
                     "receipt": done}
         pending = self.queue.find_pending(key)
         if pending:
             return {"status": "pending_approval", "code": "HUMAN_APPROVAL_REQUIRED",
-                    "message": "Handlingen venter allerede på godkendelse.", "ticket_id": pending.id}
+                    "message": "The action is already waiting for approval.", "ticket_id": pending.id}
 
         decision = self._evaluate(case, args)
 
@@ -387,7 +387,7 @@ class GuardrailProxy:
         return {"status": "executed", "code": decision.code, "message": decision.message,
                 "receipt": receipt, "plan": decision.plan}
 
-    # --- Menneskelig godkendelse (kaldes fra godkendelses-UI, aldrig af agenten) ---
+    # --- Human approval (called from an approval UI, never by the agent) ---
 
     def approve(self, ticket_id: str, approver: Approver, case: CaseContext) -> dict[str, Any]:
         with self.action_lock:
@@ -408,14 +408,14 @@ class GuardrailProxy:
         if "_tool" in ticket.args:
             return self._approve_connector(ticket, approver, case)
 
-        # Verden kan have ændret sig siden anmodningen: evaluér igen.
+        # The world may have changed since the request: evaluate again.
         decision = self._evaluate(case, ticket.args, human_approved=True)
         if not decision.allowed:
             ticket.status = "blocked_on_recheck"
             ticket.decided_by = self._deciders(ticket, approver)
             self.queue.update(ticket)
             self.audit.append("approval_blocked_on_recheck", ticket_id=ticket_id, code=decision.code)
-            return self._blocked(decision.code, "Genevaluering ved godkendelse fejlede: " + decision.message)
+            return self._blocked(decision.code, "Re-evaluation at approval failed: " + decision.message)
 
         receipt = self._execute(ticket.idempotency_key, ticket.args)
         ticket.status, ticket.decided_by, ticket.result = "approved", self._deciders(ticket, approver), receipt
@@ -429,7 +429,7 @@ class GuardrailProxy:
         tool = ticket.args["_tool"]
         entry = self._connector_tools.get(tool)
         if entry is None or tool not in self.policy.tools:
-            return self._blocked("UNKNOWN_TOOL", f"Værktøjet {tool} er ikke længere slået til.")
+            return self._blocked("UNKNOWN_TOOL", f"The tool {tool} is no longer enabled.")
         conn = entry[0]
         from .connectors.base import ConnectorError, ScopeError
         try:
@@ -440,13 +440,13 @@ class GuardrailProxy:
             ticket.status, ticket.decided_by = "blocked_on_recheck", self._deciders(ticket, approver)
             self.queue.update(ticket)
             self.audit.append("approval_blocked_on_recheck", ticket_id=ticket.id, code=decision.code)
-            return self._blocked(decision.code, "Genevaluering ved godkendelse fejlede: " + decision.message)
+            return self._blocked(decision.code, "Re-evaluation at approval failed: " + decision.message)
         try:
             receipt = conn.execute(case, tool, args, ticket.idempotency_key)
-        except Exception as exc:   # fail closed: sagen bliver i kø, intet er markeret udført
+        except Exception as exc:   # fail closed: the ticket stays queued, nothing is marked executed
             self.audit.append("execution_failed", ticket_id=ticket.id, error=type(exc).__name__)
-            return self._blocked("INTERNAL_ERROR_FAIL_CLOSED", f"Udførelsen fejlede ({type(exc).__name__}). "
-                                 "Sagen venter stadig.")
+            return self._blocked("INTERNAL_ERROR_FAIL_CLOSED", f"Execution failed ({type(exc).__name__}). "
+                                 "The ticket is still waiting.")
         self.state.record_executed(ticket.idempotency_key, receipt)
         ticket.status, ticket.decided_by, ticket.result = "approved", self._deciders(ticket, approver), receipt
         self.queue.update(ticket)
@@ -462,43 +462,43 @@ class GuardrailProxy:
     def _reject_locked(self, ticket_id: str, approver: Approver, note: str) -> dict[str, Any]:
         ticket = self.queue.get(ticket_id)
         if ticket is None or ticket.status != "pending" or approver.kind != "human":
-            return self._blocked("APPROVAL_INVALID", "Kan ikke afvise denne sag.")
+            return self._blocked("APPROVAL_INVALID", "Cannot reject this ticket.")
         ticket.status, ticket.decided_by = "rejected", approver.id
         self.queue.update(ticket)
         self.audit.append("approval_rejected", ticket_id=ticket_id, approver=approver.id, note=note)
         return {"status": "rejected", "ticket_id": ticket_id}
 
     def required_approvals(self, ticket: Ticket) -> int:
-        """1 eller 2. Afgøres af den gældende politik, så en strammere politik også gælder sager i kø."""
+        """1 or 2. Decided by the current policy, so a stricter policy also applies to queued tickets."""
         if "_tool" in ticket.args:
             return 2 if ticket.args["_tool"] in self.policy.four_eyes_tools else 1
         limit, amount = self.policy.four_eyes_refund_above_ore, ticket.args.get("amount_ore")
         return 2 if limit is not None and isinstance(amount, int) and amount > limit else 1
 
     def _four_eyes(self, ticket: Ticket, approver: Approver) -> dict[str, Any] | None:
-        """None: godkendelsen fuldender sagen. Ellers svaret til godkenderen (registreret eller afvist)."""
+        """None: the approval completes the ticket. Otherwise the reply to the approver (recorded or refused)."""
         need = self.required_approvals(ticket)
         if need < 2:
             return None
         code = None
         if approver.id.startswith("slack:"):
-            code, msg = "NAMED_APPROVER_REQUIRED", ("Sagen kræver to godkendere med brugernavn i poolicy. Knyt din "
-                                                    "Slack-bruger til dit brugernavn, eller godkend i dashboardet.")
+            code, msg = "NAMED_APPROVER_REQUIRED", ("This ticket needs two approvers with a poolicy username. Link your "
+                                                    "Slack user to your username, or approve in the dashboard.")
         elif approver.id in ticket.approvals:
-            code, msg = "SAME_APPROVER", "Du har allerede godkendt. En anden godkender skal give den anden godkendelse."
+            code, msg = "SAME_APPROVER", "You have already approved. A different approver must give the second approval."
         if code:
             self.audit.append("approval_denied", ticket_id=ticket.id, approver=approver.id, code=code)
             return self._blocked(code, msg)
         if len(ticket.approvals) + 1 >= need:
             return None
         if not self.queue.add_approval(ticket, approver.id):
-            return self._blocked("APPROVAL_CONFLICT", "Sagen blev ændret samtidig af en anden. Prøv igen.")
+            return self._blocked("APPROVAL_CONFLICT", "The ticket was changed by someone else at the same time. Try again.")
         self.audit.append("approval_recorded", ticket_id=ticket.id, approver=approver.id,
                           approvals=len(ticket.approvals), required=need)
         return {"status": "pending_approval", "code": "SECOND_APPROVAL_REQUIRED", "ticket_id": ticket.id,
                 "approvals": list(ticket.approvals), "required": need,
-                "message": f"Godkendelse {len(ticket.approvals)} af {need} er registreret. En anden godkender "
-                           "skal også godkende, før noget sker."}
+                "message": f"Approval {len(ticket.approvals)} of {need} is recorded. Another approver "
+                           "must also approve before anything happens."}
 
     @staticmethod
     def _deciders(ticket: Ticket, approver: Approver) -> str:
@@ -506,22 +506,22 @@ class GuardrailProxy:
 
     def _check_approval(self, ticket: Ticket | None, approver: Approver, case: CaseContext):
         if ticket is None:
-            return self._blocked("APPROVAL_INVALID", "Ukendt godkendelsessag.")
+            return self._blocked("APPROVAL_INVALID", "Unknown approval ticket.")
         if ticket.case_id != case.case_id:
-            return self._blocked("APPROVAL_INVALID", "Godkendelsen hører til en anden sag.")
+            return self._blocked("APPROVAL_INVALID", "The approval belongs to a different case.")
         if approver.kind != "human":
-            return self._blocked("APPROVER_NOT_HUMAN", "Kun et menneske kan godkende.")
+            return self._blocked("APPROVER_NOT_HUMAN", "Only a human can approve.")
         if approver.id == ticket.requested_by or ticket.requested_by.endswith("@" + approver.id):
-            # Heller ikke den bruger, hvis agent bad om handlingen.
-            return self._blocked("SELF_APPROVAL", "Anmoderen kan ikke godkende sin egen handling.")
+            # Not the user whose agent asked for the action either.
+            return self._blocked("SELF_APPROVAL", "The requester cannot approve their own action.")
         if ticket.status == "pending" and self.clock() >= ticket.expires_at:
             ticket.status = "expired"
             self.queue.update(ticket)
         if ticket.status != "pending":
-            return self._blocked("APPROVAL_INVALID", f"Sagen har status '{ticket.status}'.")
+            return self._blocked("APPROVAL_INVALID", f"The ticket has status '{ticket.status}'.")
         return None
 
-    # --- Interne hjælpere ---
+    # --- Internal helpers ---
 
     def _evaluate(self, case: CaseContext, args: dict[str, Any], human_approved: bool = False) -> Decision:
         oid = args.get("order_id")

@@ -1,7 +1,7 @@
 {
   "display_information": {
     "name": "poolicy",
-    "description": "Godkend eller afvis handlinger, som AI-agenten har sendt i kø."
+    "description": "Approve or reject actions the AI agent has queued."
   },
   "features": {
     "bot_user": { "display_name": "poolicy", "always_online": false }

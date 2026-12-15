@@ -1,9 +1,9 @@
-"""Drift: backup og et tjek af opsætningen. Bruges via python3 -m poolicy.admin backup / doctor.
+"""Operations: backup and a check of the setup. Used via python3 -m poolicy.admin backup / doctor.
 
-backup  Tager en sikker kopi af databasen, mens serverne kører (SQLites backup-API), og kopierer
-        audit-loggen med. Kopierne kan kun læses af poolicy-brugeren. Gamle kopier ryddes op.
-doctor  Gennemgår det, der typisk går galt i drift: filrettigheder, audit-kæden, forbindelsernes
-        hemmeligheder, HTTPS og om nogen overhovedet kan godkende.
+backup  Takes a safe copy of the database while the servers run (SQLite's backup API), and copies
+        the audit log along. Only the poolicy user can read the copies. Old copies are cleaned up.
+doctor  Goes through what typically goes wrong in production: file permissions, the audit chain, connector
+        secrets, HTTPS and whether anyone can approve at all.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-# Miljøvariabler, forbindelserne læser hemmeligheder fra, hvis config ikke siger andet.
+# Environment variables the connectors read secrets from, unless the config says otherwise.
 SECRET_ENVS = {
     "shopify": {"token_env": "SHOPIFY_ADMIN_TOKEN"},
     "mail": {"user_env": "IMAP_USER", "password_env": "IMAP_PASSWORD"},
@@ -57,77 +57,77 @@ def _private(path: Path) -> bool:
 
 
 def doctor(proxy, db_path: str | Path, audit_path: str | Path, public_urls: list[str]) -> list[tuple[bool, str]]:
-    """[(ok, besked)]. Kun tjek, ingen ændringer."""
+    """[(ok, message)]. Checks only, no changes."""
     from .auth import AuthStore
     from .connectors.config import load_config
 
     out: list[tuple[bool, str]] = []
     add = lambda ok, msg: out.append((bool(ok), msg))
 
-    add(sys.version_info >= (3, 11), f"Python {sys.version.split()[0]} (kræver 3.11 eller nyere)")
+    add(sys.version_info >= (3, 11), f"Python {sys.version.split()[0]} (needs 3.11 or newer)")
     db = Path(db_path)
     for p in [db, db.with_name(db.name + "-wal"), Path(audit_path)]:
         if p.exists():
-            add(_private(p), f"{p} kan kun læses af ejeren" if _private(p) else
-                f"{p} kan læses af andre end ejeren. Kør: chmod 600 {p}")
-    add(_private(db.parent), f"Mappen {db.parent} er lukket for andre" if _private(db.parent) else
-        f"Mappen {db.parent} er åben for andre. Kør: chmod 700 {db.parent}")
-    add(proxy.audit.verify(), f"Audit-loggen er intakt ({len(proxy.audit.entries())} hændelser)"
-        if proxy.audit.verify() else "Audit-loggen er BRUDT. Gem en kopi og undersøg den, før du gør andet.")
-    add(True, f"Politik {proxy.policy.version}: {len(proxy.policy.tools)} værktøjer slået til")
+            add(_private(p), f"{p} can only be read by its owner" if _private(p) else
+                f"{p} can be read by others than its owner. Run: chmod 600 {p}")
+    add(_private(db.parent), f"The folder {db.parent} is closed to others" if _private(db.parent) else
+        f"The folder {db.parent} is open to others. Run: chmod 700 {db.parent}")
+    add(proxy.audit.verify(), f"The audit log is intact ({len(proxy.audit.entries())} events)"
+        if proxy.audit.verify() else "The audit log is BROKEN. Keep a copy and investigate it before doing anything else.")
+    add(True, f"Policy {proxy.policy.version}: {len(proxy.policy.tools)} tools enabled")
 
     from .crypto import status
     cipher = getattr(proxy, "cipher", None)
     if cipher is None or not cipher.enabled:
-        add(False, "Databasen er ikke krypteret. Sæt POOLICY_DB_KEY (lav en med: admin gen-key), "
-                   "og kør derefter: admin encrypt-db")
+        add(False, "The database is not encrypted. Set POOLICY_DB_KEY (make one with: admin gen-key), "
+                   "then run: admin encrypt-db")
     else:
         st = status(proxy.db, cipher)
-        add(True, f"Databasen krypteres med nøgle {cipher.kid}. Gem en kopi af nøglen uden for maskinen.")
+        add(True, f"The database is encrypted with key {cipher.kid}. Keep a copy of the key off the machine.")
         if st["plain"]:
-            add(False, f"{st['plain']} felter er ikke krypteret endnu. Kør: admin encrypt-db")
+            add(False, f"{st['plain']} fields are not encrypted yet. Run: admin encrypt-db")
         if st["old_key"]:
-            add(False, f"{st['old_key']} felter bruger en gammel nøgle. Kør: admin encrypt-db")
+            add(False, f"{st['old_key']} fields use an old key. Run: admin encrypt-db")
     env_file = Path("/etc/poolicy/poolicy.env")
     if env_file.exists() and env_file.stat().st_mode & stat.S_IRWXO:
-        add(False, f"{env_file} med hemmeligheder kan læses af alle. Kør: chmod 640 {env_file}")
+        add(False, f"{env_file} with secrets can be read by everyone. Run: chmod 640 {env_file}")
 
     try:
         cfg = load_config(db_path)
     except Exception as e:
-        add(False, f"Opsætningen af forbindelser kan ikke læses: {e}")
+        add(False, f"The connector setup cannot be read: {e}")
         cfg = None
     if cfg is not None:
         names = [c.name for c in cfg.connectors] + (["shopify"] if cfg.shopify is not None else [])
-        add(True, f"Forbindelser: {', '.join(names) or 'ingen'}" + (f" (fra {cfg.path})" if cfg.path else ""))
+        add(True, f"Connectors: {', '.join(names) or 'none'}" + (f" (from {cfg.path})" if cfg.path else ""))
         if cfg.path is not None and Path(cfg.path).stat().st_mode & stat.S_IWOTH:
-            add(False, f"{cfg.path} kan ændres af alle. Kør: chmod 640 {cfg.path}")
+            add(False, f"{cfg.path} can be changed by everyone. Run: chmod 640 {cfg.path}")
         for name in names:
             section: dict[str, Any] = cfg.raw.get(name, {}) if isinstance(cfg.raw.get(name), dict) else {}
             for key, default in SECRET_ENVS.get(name, {}).items():
                 env = section.get(key, default)
                 if env:
-                    add(bool(os.environ.get(env)), f"{name}: {env} er sat" if os.environ.get(env)
-                        else f"{name}: miljøvariablen {env} mangler")
+                    add(bool(os.environ.get(env)), f"{name}: {env} is set" if os.environ.get(env)
+                        else f"{name}: the environment variable {env} is missing")
 
     auth = AuthStore(proxy.db)
     users = [r["username"] for r in proxy.db.execute("SELECT username FROM users WHERE disabled=0")]
     approvers = [u for u in users if auth.has_role(u, "approver")]
-    add(bool(users), f"{len(users)} aktive brugere" if users else "Ingen brugere. Opret med: admin add-user NAVN")
-    add(bool(approvers), f"Kan godkende i dashboardet: {', '.join(approvers)}" if approvers else
-        "Ingen kan godkende i dashboardet. Kør: admin grant-role NAVN approver")
+    add(bool(users), f"{len(users)} active users" if users else "No users. Create one with: admin add-user NAME")
+    add(bool(approvers), f"Can approve in the dashboard: {', '.join(approvers)}" if approvers else
+        "Nobody can approve in the dashboard. Run: admin grant-role NAME approver")
     four_eyes = proxy.policy.four_eyes_refund_above_ore is not None or proxy.policy.four_eyes_tools
     if len(approvers) == 1:
-        add(False, "Kun én kan godkende. Ingen kan godkende sager, som den person selv har bedt om"
-                   + (", og sager, der kræver to godkendere, kan aldrig godkendes." if four_eyes else "."))
+        add(False, "Only one person can approve. Nobody can approve tickets that person asked for themselves"
+                   + (", and tickets that need two approvers can never be approved." if four_eyes else "."))
     elif four_eyes and len(approvers) == 2:
-        add(True, "To kan godkende. Sager, som en af dem selv har bedt om og som kræver to godkendere, "
-                  "kan ikke godkendes. Overvej en tredje.")
+        add(True, "Two people can approve. Tickets that one of them asked for and that need two approvers "
+                  "cannot be approved. Consider a third.")
     for url in public_urls:
-        add(url.startswith("https://"), f"{url} bruger HTTPS" if url.startswith("https://")
-            else f"{url} bruger ikke HTTPS. Logins og tokens kan aflyttes på netværket.")
+        add(url.startswith("https://"), f"{url} uses HTTPS" if url.startswith("https://")
+            else f"{url} does not use HTTPS. Sign-ins and tokens can be intercepted on the network.")
     for env in ("POOLICY_TLS_CERT", "POOLICY_TLS_KEY"):
         p = os.environ.get(env)
         if p:
-            add(os.access(p, os.R_OK), f"{env} kan læses" if os.access(p, os.R_OK) else f"{env} ({p}) kan ikke læses")
+            add(os.access(p, os.R_OK), f"{env} can be read" if os.access(p, os.R_OK) else f"{env} ({p}) cannot be read")
     return out

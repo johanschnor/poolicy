@@ -45,7 +45,7 @@
     "approval_ttl_hours": 24
   },
   "four_eyes": {
-    "_kommentar": "To forskellige godkendere kræves til refusioner over beløbet og til værktøjerne.",
+    "_comment": "Two different approvers are required for refunds above the amount and for the tools.",
     "refund_above_ore": 1000000,
     "tools": [
       "economic_book_draft_invoice"

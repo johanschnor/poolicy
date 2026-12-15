@@ -1,11 +1,11 @@
-"""SQL-databaser: agenten kan slå op i tilladte tabeller og kolonner, aldrig skrive rå SQL.
+"""SQL databases: the agent can look up allowed tables and columns, never write raw SQL.
 
     "sql": {
-      "dsn": "sqlite:///kunder.db",                 // eller postgresql://... (kræver pakken psycopg)
+      "dsn": "sqlite:///customers.db",              // or postgresql://... (needs the psycopg package)
       "max_rows": 100,
       "tables": {
         "customers": {
-          "scope": {"column": "id", "key": "sql_customer"},   // kun rækker for sagens kunde(r)
+          "scope": {"column": "id", "key": "sql_customer"},   // only rows for the case's customer(s)
           "columns": {"id": "plain", "name": "NAME", "email": "EMAIL", "phone": "PHONE",
                       "city": "plain", "cpr": "deny"}
         },
@@ -13,15 +13,15 @@
       }
     }
 
-Kolonneklasser:
-  plain               vises som den er
-  NAME, EMAIL, PHONE, CPR, ACCOUNT, ADDRESS, ...   vises som pladsholder, fx [[NAME_1]]
-  deny                findes ikke for agenten: kan hverken vælges, filtreres eller sorteres på
-Kolonner, der ikke står på listen, findes heller ikke for agenten.
+Column classes:
+  plain               shown as it is
+  NAME, EMAIL, PHONE, CPR, ACCOUNT, ADDRESS, ...   shown as a placeholder, e.g. [[NAME_1]]
+  deny                does not exist for the agent: cannot be selected, filtered or sorted on
+Columns that are not on the list do not exist for the agent either.
 
-En tabel er kun læsbar, hvis den enten har "scope" (rækker begrænset til sagens værdier) eller
-"open": true (data uden personoplysninger, fx produkter). Forespørgsler bygges af poolicy med
-parametre; tabel- og kolonnenavne kommer kun fra opsætningen. Forbindelsen er skrivebeskyttet.
+A table is only readable if it has either "scope" (rows limited to the case's values) or
+"open": true (data without personal data, e.g. products). Queries are built by poolicy with
+parameters; table and column names only come from the setup. The connection is read-only.
 """
 
 from __future__ import annotations
@@ -55,12 +55,12 @@ class SqlConnector(Connector):
             cols = {c: k for c, k in t.get("columns", {}).items() if k != "deny"}
             for c, k in cols.items():
                 if k != "plain" and not k.isalpha():
-                    raise ValueError(f"{name}.{c}: klassen skal være plain, deny eller bogstaver som NAME.")
+                    raise ValueError(f"{name}.{c}: the class must be plain, deny or capitals like NAME.")
             sc = t.get("scope")
             if not t.get("open") and not sc:
-                raise ValueError(f"Tabellen {name} skal have 'scope' eller 'open': true.")
+                raise ValueError(f"The table {name} must have 'scope' or 'open': true.")
             if sc and sc["column"] not in t.get("columns", {}):
-                raise ValueError(f"Tabellen {name}: scope-kolonnen skal stå i columns.")
+                raise ValueError(f"The table {name}: the scope column must be in columns.")
             self.tables[name] = {"columns": cols, "scope": sc, "open": bool(t.get("open"))}
 
     @classmethod
@@ -77,7 +77,7 @@ class SqlConnector(Connector):
             try:
                 import psycopg  # type: ignore[import-not-found]
             except ImportError:
-                raise RuntimeError("PostgreSQL kræver pakken psycopg (pip install psycopg).")
+                raise RuntimeError("PostgreSQL needs the psycopg package (pip install psycopg).")
             from .base import secret
             password = secret(conf["password_env"], "PostgreSQL") if conf.get("password_env") else None
 
@@ -86,11 +86,11 @@ class SqlConnector(Connector):
                 c.read_only = True
                 return c
             return cls(connect=pg, tables=conf["tables"], max_rows=int(conf.get("max_rows", 100)), paramstyle="format")
-        raise ValueError("dsn skal starte med sqlite:/// eller postgresql://")
+        raise ValueError("dsn must start with sqlite:/// or postgresql://")
 
     def _table(self, name: Any) -> dict[str, Any]:
         if not isinstance(name, str) or name not in self.tables:
-            raise ConnectorError("TABLE_NOT_ALLOWED", f"Tabellen {name!r} findes ikke for dig. Tilladt: {sorted(self.tables)}.")
+            raise ConnectorError("TABLE_NOT_ALLOWED", f"The table {name!r} does not exist for you. Allowed: {sorted(self.tables)}.")
         return self.tables[name]
 
     @staticmethod
@@ -115,14 +115,14 @@ class SqlConnector(Connector):
             raise ConnectorError("MISSING_FIELD", "Angiv mindst én kolonne.")
         filters = args.get("filters") or {}
         if not isinstance(filters, dict):
-            raise ConnectorError("INVALID_FILTER", "filters skal være et objekt.")
+            raise ConnectorError("INVALID_FILTER", "filters must be an object.")
         order = args.get("order_by")
         for c in [*cols, *filters, *([order] if order else [])]:
             if c not in t["columns"]:
-                raise ConnectorError("COLUMN_NOT_ALLOWED", f"Kolonnen {c!r} findes ikke for dig i {tname}.")
+                raise ConnectorError("COLUMN_NOT_ALLOWED", f"The column {c!r} does not exist for you in {tname}.")
         for v in filters.values():
             if not isinstance(v, (str, int, float, bool)):
-                raise ConnectorError("INVALID_FILTER", "Filterværdier skal være tekst eller tal.")
+                raise ConnectorError("INVALID_FILTER", "Filter values must be text or numbers.")
 
         where, params = [], []
         for c, v in filters.items():
@@ -131,7 +131,7 @@ class SqlConnector(Connector):
         if t["scope"]:
             values = scope(case, t["scope"]["key"])
             if not values:
-                raise ConnectorError("OUT_OF_SCOPE", f"Sagen giver ikke adgang til rækker i {tname}.")
+                raise ConnectorError("OUT_OF_SCOPE", f"The case does not give access to rows in {tname}.")
             where.append(f"{self._ident(t['scope']['column'])} IN ({', '.join([self._ph] * len(values))})")
             params.extend(values)
         limit = max(1, min(int(args.get("limit") or 20), self.max_rows))
@@ -155,7 +155,7 @@ class SqlConnector(Connector):
             for c, v in zip(cols, row):
                 kind = t["columns"][c]
                 if kind != "plain" and v not in (None, ""):
-                    rec[c] = case.vault.register(str(v), kind)   # [[KIND_n]]; også erstattet i andre felter
+                    rec[c] = case.vault.register(str(v), kind)   # [[KIND_n]]; also replaced in other fields
                 else:
                     rec[c] = v
             out.append(rec)

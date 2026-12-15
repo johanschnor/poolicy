@@ -1,7 +1,7 @@
-"""Databarrieren: modellen ser tokens, aldrig rå følsomme værdier (§1, §2).
+"""The data barrier: the model sees tokens, never raw sensitive values (§1, §2).
 
-Én Vault pr. sag. Kendte værdier fra kildesystemet registreres eksakt med register();
-regex fanger strukturerede data, som ikke er kendt på forhånd (fx i en kundemail).
+One Vault per case. Known values from the source system are registered exactly with register();
+regexes catch structured data that is not known in advance (e.g. in a customer email).
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ def _card_ok(m: re.Match) -> bool:
     return 13 <= len(digits) <= 19 and _luhn_ok(digits)
 
 
-# Rækkefølgen betyder noget: de mest specifikke mønstre først.
+# The order matters: the most specific patterns first.
 PATTERNS: list[tuple[str, re.Pattern, Any]] = [
     ("EMAIL", re.compile(r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b"), None),
     ("IBAN", re.compile(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){3,7}(?: ?[A-Z0-9]{1,4})?\b"), None),
@@ -45,11 +45,11 @@ PATTERNS: list[tuple[str, re.Pattern, Any]] = [
 
 
 class UnknownTokenError(ValueError):
-    """Modellen refererede et token, som ikke er udstedt i denne sag."""
+    """The model referred to a token that was not issued in this case."""
 
 
 class Vault:
-    """Per-sag mapping mellem tokens og rigtige værdier. Lever kun i proxyen."""
+    """Per-case mapping between tokens and real values. Lives only in the proxy."""
 
     def __init__(self, case_id: str, *, detect_names: bool = False, detect_prose: bool = False):
         self.case_id = case_id
@@ -70,21 +70,21 @@ class Vault:
         return self._by_value[key]
 
     def register(self, value: str, kind: str) -> str:
-        """Registrér en kendt følsom værdi fra kildesystemet (navn, e-mail, kortsuffix ...)."""
+        """Register a known sensitive value from the source system (name, email, card suffix ...)."""
         if not value:
             return value
         return self._token_for(kind.upper(), value)
 
     def tokens(self) -> list[str]:
-        """Alle tokens i den rækkefølge, de blev udstedt."""
+        """All tokens in the order they were issued."""
         return list(self._by_token)
 
     def raw_values(self) -> list[str]:
-        """Alle rå værdier, vaulten skjuler. Til lækagekontrol i tests og red-team."""
+        """All raw values the vault hides. For leak checks in tests and red teaming."""
         return list(self._by_token.values())
 
     def redact(self, obj: Any) -> Any:
-        """Erstat følsomme værdier med tokens i tekst, dicts og lister (rekursivt)."""
+        """Replace sensitive values with tokens in text, dicts and lists (recursively)."""
         if isinstance(obj, str):
             return self._redact_text(obj)
         if isinstance(obj, dict):
@@ -94,10 +94,10 @@ class Vault:
         return obj
 
     def _redact_text(self, text: str) -> str:
-        # 0) Navne i fritekst, som ikke var kendt på forhånd (names.py). Registreres, så de
-        #    får samme token i resten af sagen og kan sættes ind igen ved udførelse.
+        # 0) Names in free text that were not known in advance (names.py). Registered so they
+        #    get the same token for the rest of the case and can be put back at execution.
         if self.detect_prose:
-            # Adresser og helbredsord i prosa (sensitive.py). Før navne: "Skovvej 3" er en adresse.
+            # Addresses and health terms in prose (sensitive.py). Before names: "Skovvej 3" is an address.
             from .sensitive import detect as detect_prose
             for value, kind in detect_prose(text):
                 self.register(value, kind)
@@ -105,14 +105,14 @@ class Vault:
             from .names import detect
             for name in detect(text):
                 self.register(name, "NAME")
-        # 1) Kendte værdier først, længste først, så "Anna Jensen" vinder over "Anna".
+        # 1) Known values first, longest first, so "Anna Jensen" wins over "Anna".
         for (kind, value), token in sorted(self._by_value.items(), key=lambda kv: -len(kv[0][1])):
             if len(value) < 4:
-                # Korte værdier ("Bo", "42") kun som hele ord, ellers bliver "Bord" til "[[NAME_1]]rd".
+                # Short values ("Bo", "42") only as whole words, or "Bord" becomes "[[NAME_1]]rd".
                 text = re.sub(rf"(?<!\w){re.escape(value)}(?!\w)", lambda _m, t=token: t, text)
             else:
                 text = text.replace(value, token)
-        # 2) Mønstre for ukendte strukturerede data.
+        # 2) Patterns for unknown structured data.
         for kind, pattern, validator in PATTERNS:
             def _sub(m: re.Match, kind=kind, validator=validator) -> str:
                 if validator and not validator(m):
@@ -122,7 +122,7 @@ class Vault:
         return text
 
     def resolve(self, obj: Any) -> Any:
-        """Erstat tokens med rigtige værdier. Kun proxyen kalder dette, lige før udførelse."""
+        """Replace tokens with real values. Only the proxy calls this, just before execution."""
         if isinstance(obj, str):
             def _sub(m: re.Match) -> str:
                 token = m.group(0)

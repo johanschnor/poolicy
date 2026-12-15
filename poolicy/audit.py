@@ -1,4 +1,4 @@
-"""Append-only audit-log med hash-kæde (§13). Indeholder tokens, ikke rå følsomme værdier."""
+"""Append-only audit log with a hash chain (§13). Holds tokens, never raw sensitive values."""
 
 from __future__ import annotations
 
@@ -18,11 +18,11 @@ class AuditLog:
     def __init__(self, path: str | Path | None = None):
         self.path = Path(path) if path else None
         self._entries: list[dict[str, Any]] = []
-        self._lock = threading.RLock()     # flock skiller processer; denne skiller tråde i samme proces
+        self._lock = threading.RLock()     # flock separates processes; this separates threads in one process
         self._reload()
 
     def _reload(self) -> None:
-        """Flere processer (MCP-server, godkendelses-CLI) kan skrive til samme fil."""
+        """Several processes (MCP server, approval CLI) can write to the same file."""
         if self.path and self.path.exists():
             self._entries = [json.loads(line) for line in self.path.read_text(encoding="utf-8").splitlines()
                              if line.strip()]
@@ -39,10 +39,10 @@ class AuditLog:
     def _append_locked(self, event: str, data: dict[str, Any]) -> dict[str, Any]:
         if not self.path:
             return self._append(event, data)
-        # Oprettes med 0600: loggen kan indeholde sagsdata, så kun ejeren må læse den (uanset umask).
+        # Created as 0600: the log can hold case data, so only the owner may read it (whatever the umask).
         fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
         with os.fdopen(fd, "a", encoding="utf-8") as f:
-            fcntl.flock(f, fcntl.LOCK_EX)          # én skriver ad gangen; kæden må ikke gaffe
+            fcntl.flock(f, fcntl.LOCK_EX)          # one writer at a time; the chain must not fork
             try:
                 self._reload()
                 entry = self._append(event, data)

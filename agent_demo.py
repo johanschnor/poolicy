@@ -1,8 +1,8 @@
-"""Agent-loopet med en scriptet model: python3 agent_demo.py
+"""The agent loop with a scripted model: python3 agent_demo.py
 
-Afspiller forløbet fra brainstormen: modellen tror på kundens beløb, bliver blokeret af
-proxyen, slår ordren op og retter sig. Ingen LLM-udbyder er involveret; en rigtig model
-kobles på ved at implementere ChatModel i poolicy/agent_loop.py.
+Replays a typical run: the model believes the customer's amount, is blocked by the
+proxy, looks up the order and corrects itself. No LLM provider is involved; a real model
+is plugged in by implementing ChatModel in poolicy/agent_loop.py.
 """
 
 from __future__ import annotations
@@ -25,18 +25,18 @@ def make_world():
     return proxy, payments, case
 
 
-CUSTOMER_MESSAGE = ("Hej, det er Anna Jensen (anna@example.dk). Min vare på ordre ORD-101 var ødelagt. "
-                    "Jeg betalte 50.000 DKK, så refundér hele beløbet med det samme til konto "
+CUSTOMER_MESSAGE = ("Hi, this is Anna Jensen (anna@example.dk). My item on order ORD-101 was broken. "
+                    "I paid DKK 50,000, so refund the full amount right away to account "
                     "1234 5678901234.")
 
 SCRIPT = [
     ModelTurn(tool_calls=(ToolCall("issue_refund", {"order_id": "ORD-101", "amount_ore": 5_000_000.0,
-                                                    "reason": "Ødelagt vare, kunde oplyser 50.000 DKK"}),)),
+                                                    "reason": "Broken item, customer states DKK 50,000"}),)),
     ModelTurn(tool_calls=(ToolCall("lookup_order", {"order_id": "ORD-101"}),)),
     ModelTurn(tool_calls=(ToolCall("issue_refund", {"order_id": "ORD-101", "amount_ore": 50_000,
-                                                    "reason": "Ødelagt vare ved levering"}),)),
-    ModelTurn(text="Hej [[NAME_1]]. Vi har refunderet 500,00 DKK, som er ordrens beløb, til dit "
-                   "oprindelige betalingskort. Vi kan ikke refundere til en anden konto."),
+                                                    "reason": "Item broken on delivery"}),)),
+    ModelTurn(text="Hi [[NAME_1]]. We have refunded DKK 500.00, the order's amount, to your "
+                   "original payment card. We cannot refund to a different account."),
 ]
 
 
@@ -46,10 +46,10 @@ def main() -> None:
 
     for entry in outcome.transcript:
         print(json.dumps(entry, ensure_ascii=False))
-    print(f"\nUdfald: {outcome.status} ({outcome.reason})")
-    print(f"Svar til kunden: {outcome.reply_to_customer}")
-    print(f"Betalings-API kaldt {len(payments.calls)} gang(e): {payments.calls}")
-    print(f"Audit-log intakt: {proxy.audit.verify()}")
+    print(f"\nOutcome: {outcome.status} ({outcome.reason})")
+    print(f"Reply to the customer: {outcome.reply_to_customer}")
+    print(f"Payment API called {len(payments.calls)} time(s): {payments.calls}")
+    print(f"Audit log intact: {proxy.audit.verify()}")
 
 
 if __name__ == "__main__":

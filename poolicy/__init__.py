@@ -1,6 +1,6 @@
-"""poolicy: en deterministisk barriere mellem AI-agenten, følsomme data og produktionshandlinger.
+"""poolicy: a deterministic barrier between the AI agent, sensitive data and production actions.
 
-Se CODE_OF_CONDUCT.md for de regler, modulerne her håndhæver.
+See CODE_OF_CONDUCT.md for the rules these modules enforce.
 """
 
 from .policy import Policy, load_policy

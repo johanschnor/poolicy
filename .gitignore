@@ -3,7 +3,7 @@ __pycache__/
 *.pyc
 .venv/
 
-# Lokale data: databaser, audit-logs og rigtig opsætning hører ikke hjemme i git
+# Local data: databases, audit logs and real setup do not belong in git
 *.db
 *.db-wal
 *.db-shm
@@ -14,13 +14,13 @@ __pycache__/
 .env
 .env.*
 
-# Resultater fra red-team-kørsler (genereres lokalt)
+# Results from red-team runs (generated locally)
 redteam-results/
 
 # macOS
 .DS_Store
 
-# Tests og red-team-scenarier er kun til lokal test og deles ikke
+# Tests and red-team scenarios are for local testing only and are not shared
 tests/
 redteam.py
 redteam_connectors.py

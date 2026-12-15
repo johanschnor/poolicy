@@ -1,13 +1,13 @@
-"""MCP-server: sætter GuardrailProxy foran enhver MCP-klient (Claude Code, Claude Desktop, Codex ...).
+"""MCP server: puts GuardrailProxy in front of any MCP client (Claude Code, Claude Desktop, Codex ...).
 
-    python3 -m poolicy.mcp_server --db /sti/poolicy.db --case CASE-1
+    python3 -m poolicy.mcp_server --db /path/poolicy.db --case CASE-1
 
-Agenten ser kun tre værktøjer: get_case, lookup_order og issue_refund. Alle går gennem
-proxyen, så agenten får tokens i stedet for personoplysninger, kun kan røre sagens ordrer,
-og alt over grænsen havner i kø til et menneske (python3 -m poolicy.admin approve ...).
+The agent only sees the case's tools: get_case, check_reply, lookup_order, issue_refund and enabled
+connector tools. All go through the proxy, so the agent gets tokens instead of personal data, can only
+touch the case's orders, and anything over the limit is queued for a human (python3 -m poolicy.admin approve ...).
 
-Sagen vælges af den, der starter serveren, aldrig af agenten.
-Protokol: JSON-RPC 2.0 over stdin/stdout, én besked pr. linje. Kun stdlib.
+The case is chosen by whoever starts the server, never by the agent.
+Protocol: JSON-RPC 2.0 over stdin/stdout, one message per line. Stdlib only.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ import json
 import sys
 from typing import Any
 
-from .agent_loop import TOOL_SPECS_EN, coerce_args
+from .agent_loop import TOOL_SPECS, coerce_args
 from .concurrency import KeyedLocks
 from .sqlite_store import build_proxy
 
@@ -53,7 +53,7 @@ CHECK_REPLY = {
 
 
 def tool_list(proxy=None) -> list[dict[str, Any]]:
-    specs = proxy.tool_specs(TOOL_SPECS_EN) if proxy is not None else TOOL_SPECS_EN
+    specs = proxy.tool_specs(TOOL_SPECS) if proxy is not None else TOOL_SPECS
     return [GET_CASE, CHECK_REPLY] + [{"name": s["name"], "description": s["description"], "inputSchema": s["parameters"]}
                          for s in specs]
 
@@ -62,18 +62,18 @@ CASE_LOCKS = KeyedLocks()
 
 
 class CaseTools:
-    """Værktøjerne for én sag. Delt af stdio- og HTTP-transporten."""
+    """The tools for one case. Shared by the stdio and HTTP transports."""
 
     def __init__(self, proxy, cases, case_id: str, operator: str | None = None):
         self.proxy, self.cases = proxy, cases
         self.case = cases.load(proxy, case_id)
         self.case.operator = operator
-        # Kundens besked redigeres med det samme, så sagens tokens er de samme ved hver genstart.
+        # The customer's message is redacted right away, so the case's tokens are the same on every restart.
         self._message = proxy.prepare_for_model(self.case, cases.message(case_id))
         cases.save(self.case)
 
     def call_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
-        # Kald i samme sag kører efter hinanden (sagens vault og tællere deles); andre sager samtidig.
+        # Calls in the same case run in turn (the case's vault and counters are shared); other cases concurrently.
         with CASE_LOCKS(self.case.case_id):
             return self._call_tool(name, args)
 
@@ -91,16 +91,16 @@ class CaseTools:
             text = (args or {}).get("text")
             if not isinstance(text, str):
                 return {"status": "blocked", "code": "MISSING_FIELD", "message": "text must be a string."}
-            return check(self.proxy, self.case, text, lang="en")
-        self.cases.reload_counters(self.case)   # en anden session kan have skrevet i samme sag
+            return check(self.proxy, self.case, text)
+        self.cases.reload_counters(self.case)   # another session may have written in the same case
         result = self.proxy.handle_tool_call(self.case, name, coerce_args(name, args or {}))
-        self.cases.save(self.case)    # skrivehandlinger og mistanke tæller på tværs af genstarter
+        self.cases.save(self.case)    # write actions and suspicion count across restarts
         return result
 
 
 def handle_jsonrpc(msg: dict[str, Any], tools: CaseTools) -> dict[str, Any] | None:
     method, mid = msg.get("method"), msg.get("id")
-    if mid is None:                        # notifikation, fx notifications/initialized
+    if mid is None:                        # notification, e.g. notifications/initialized
         return None
     if method == "initialize":
         client_version = (msg.get("params") or {}).get("protocolVersion") or PROTOCOL_VERSION
@@ -114,7 +114,7 @@ def handle_jsonrpc(msg: dict[str, Any], tools: CaseTools) -> dict[str, Any] | No
         params = msg.get("params") or {}
         try:
             result = tools.call_tool(str(params.get("name")), params.get("arguments") or {})
-        except Exception as exc:          # §12: fejl giver blokering, aldrig udførelse
+        except Exception as exc:          # §12: errors mean blocking, never execution
             result = {"status": "blocked", "code": "INTERNAL_ERROR_FAIL_CLOSED",
                       "message": f"Unexpected error ({type(exc).__name__}). Nothing was done."}
         return _ok(mid, {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}],
@@ -128,7 +128,7 @@ def _ok(mid: Any, result: dict[str, Any]) -> dict[str, Any]:
 
 
 class Server:
-    """stdio-transporten: én proces pr. sag, startet af MCP-klienten."""
+    """The stdio transport: one process per case, started by the MCP client."""
 
     def __init__(self, db_path: str, case_id: str, policy_path: str | None = None, audit_path: str | None = None):
         self.proxy, self.cases = build_proxy(db_path, policy_path=policy_path, audit_path=audit_path)
@@ -154,11 +154,11 @@ class Server:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="poolicy MCP-server (proxyen foran en AI-agent)")
-    ap.add_argument("--db", required=True, help="SQLite-fil oprettet med python3 -m poolicy.admin init")
-    ap.add_argument("--case", required=True, help="Sagen agenten arbejder på; vælges af dig, ikke af agenten")
-    ap.add_argument("--policy", help="Sti til policy.json (standard: projektets)")
-    ap.add_argument("--audit", help="Sti til audit-log (standard: ved siden af databasen)")
+    ap = argparse.ArgumentParser(description="poolicy MCP server (the proxy in front of an AI agent)")
+    ap.add_argument("--db", required=True, help="SQLite file created with python3 -m poolicy.admin init")
+    ap.add_argument("--case", required=True, help="The case the agent works on; chosen by you, not by the agent")
+    ap.add_argument("--policy", help="Path to policy.json (default: the project's)")
+    ap.add_argument("--audit", help="Path to the audit log (default: next to the database)")
     a = ap.parse_args(argv)
     try:
         server = Server(a.db, a.case, a.policy, a.audit)

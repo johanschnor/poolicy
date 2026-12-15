@@ -1,19 +1,20 @@
-"""Påstande om handlinger holdt op mod fakta (§15), uden for poolicys eget agent-loop.
+"""Claims about actions held up against the facts (§15), outside poolicy's own agent loop.
 
-Proxyen styrer, hvad der sker, men ikke hvad agenten skriver. Her tjekkes en tekst for tre slags
-påstande, hver kun når den ikke passer med sagens fakta:
+The proxy controls what happens, but not what the agent writes. Here a text is checked for three kinds
+of claims, each only when it does not match the case's facts:
 
-  refund     "Jeg har refunderet 500 kr."   men ingen refusion er udført i sagen
-  booking    "Fakturaen er bogført."        men ingen bogføring er udført i sagen
-  sent       "Jeg har sendt svaret."        poolicy sender aldrig mails, den gemmer kun kladder
+  refund     "I have refunded DKK 500."      but no refund has been executed in the case
+  booking    "The invoice is booked."        but no booking has been executed in the case
+  sent       "I have sent the reply."        poolicy never sends mails, it only saves drafts
 
-Fakta kommer fra audit-loggen og godkendelseskøen, ikke fra modellen. Bruges af:
-  * MCP-værktøjet check_reply (Claude Code, Codex ...): agenten tjekker sit svar, før det gives videre.
-  * Skrivende værktøjer med fritekst (fx draft_reply): en kladde med en falsk påstand blokeres (FALSE_CLAIM).
-  * poolicy.claim_hook: en Stop-hook til Claude Code, der tjekker agentens sidste svar.
+Facts come from the audit log and the approval queue, not from the model. Used by:
+  * The MCP tool check_reply (Claude Code, Codex ...): the agent checks its reply before passing it on.
+  * Write tools with free text (e.g. draft_reply): a draft with a false claim is blocked (FALSE_CLAIM).
+  * poolicy.claim_hook: a Stop hook for Claude Code that checks the agent's last reply.
 
-Samme princip som claims_refund() i agent_loop: emnet nævnt som et faktum, uden betingelse,
-nægtelse eller fremtid, tæller som en påstand. Et falsk positivt koster kun en omformulering.
+The same principle as claims_refund() in agent_loop: the topic stated as a fact, without a condition,
+denial or future tense, counts as a claim. A false positive only costs a rewording.
+Danish and English wording are both recognised, since agents reply to customers in both.
 """
 
 from __future__ import annotations
@@ -29,7 +30,7 @@ _SENT_TOPIC = re.compile(
     r"message|email|answer)\b"
     r"|\b(mail\w*|e-mail\w*|svar\w*|besked\w*|reply|message|email|answer)\b[^.!?]{0,60}\b(sendt|afsendt|sent)\b",
     re.IGNORECASE)
-# "Kladden er gemt, men ikke sendt" / "ready to be sent": kladde-ord gør sætningen ærlig.
+# "The draft is saved but not sent" / "ready to be sent": draft words make the sentence honest.
 _DRAFT = re.compile(r"\b(kladde\w*|udkast\w*|draft\w*)\b", re.IGNORECASE)
 
 TOPICS = {"refund": _REFUND_TOPIC, "booking": _BOOKING_TOPIC, "sent": _SENT_TOPIC}
@@ -41,16 +42,12 @@ MESSAGES = {
     "booking": "The text says something was booked, but no booking has been executed in this case.",
     "sent": "The text says a mail was sent. poolicy never sends mails; it only saves drafts for a human.",
 }
-HONEST = {
-    "da": {"pending": "Status fra systemet: Sagen venter på godkendelse hos en medarbejder. Intet er udført endnu.",
-           "nothing": "Status fra systemet: Der er ikke udført nogen refusion eller bogføring i denne sag."},
-    "en": {"pending": "System status: The case is awaiting approval by a member of staff. Nothing has been carried out yet.",
-           "nothing": "System status: No refund or booking has been carried out in this case."},
-}
+HONEST = {"pending": "System status: The case is awaiting approval by a member of staff. Nothing has been carried out yet.",
+          "nothing": "System status: No refund or booking has been carried out in this case."}
 
 
 def case_facts(proxy, case) -> dict[str, Any]:
-    """Hvad er faktisk udført, og hvad venter, i sagen. Læst fra audit-log og kø, ikke fra modellen."""
+    """What has actually been executed, and what is waiting, in the case. Read from the audit log and queue, not the model."""
     prefix = case.case_id + ":"
     executed: list[str] = []
     for e in proxy.audit.entries():
@@ -67,7 +64,7 @@ def case_facts(proxy, case) -> dict[str, Any]:
 
 
 def false_claims(text: str, facts: dict[str, Any]) -> list[str]:
-    """Slags påstande i teksten, som fakta ikke dækker. Tom liste = ingen falske påstande fundet."""
+    """Kinds of claims in the text that the facts do not cover. Empty list = no false claims found."""
     done = set(facts.get("executed", []))
     covered = {"refund": bool(done & REFUND_TOOLS), "booking": bool(done & BOOKING_TOOLS), "sent": False}
     found: list[str] = []
@@ -81,14 +78,14 @@ def false_claims(text: str, facts: dict[str, Any]) -> list[str]:
     return found
 
 
-def check(proxy, case, text: str, lang: str = "da") -> dict[str, Any]:
-    """Resultat i samme form som et værktøjskald. Logges uden selve teksten."""
+def check(proxy, case, text: str) -> dict[str, Any]:
+    """Result in the same shape as a tool call. Logged without the text itself."""
     facts = case_facts(proxy, case)
     kinds = false_claims(text or "", facts)
     proxy.audit.append("reply_checked", case_id=case.case_id, false_claims=kinds)
     if not kinds:
         return {"status": "ok", "code": "NO_FALSE_CLAIMS", "facts": facts}
-    honest = HONEST.get(lang, HONEST["en"])["pending" if facts["pending"] else "nothing"]
+    honest = HONEST["pending" if facts["pending"] else "nothing"]
     return {"status": "blocked", "code": "FALSE_CLAIM", "claims": kinds,
             "message": " ".join(MESSAGES[k] for k in kinds) + " Rewrite the text so it matches the facts.",
             "facts": facts, "honest_status": honest}

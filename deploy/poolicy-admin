@@ -1,13 +1,13 @@
 #!/bin/sh
-# poolicy-admin: admin-værktøjet på den fælles maskine. Køres med sudo.
+# poolicy-admin: the admin tool on the shared machine. Run with sudo.
 #   sudo poolicy-admin doctor
 #   sudo poolicy-admin add-user anna
 #   sudo poolicy-admin pending
-# Kører som brugeren poolicy med samme miljø som tjenesterne, så filrettighederne forbliver lukkede.
+# Runs as the poolicy user with the same environment as the services, so file permissions stay closed.
 set -eu
 umask 077
 if [ "$(id -u)" -ne 0 ]; then
-    echo "Kør med sudo: sudo poolicy-admin $*" >&2
+    echo "Run with sudo: sudo poolicy-admin $*" >&2
     exit 1
 fi
 set -a
