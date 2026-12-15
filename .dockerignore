@@ -1,0 +1,17 @@
+.git
+.venv
+__pycache__
+*.pyc
+*.db
+*.db-*
+*.audit.jsonl
+*.config.json
+.env
+.env.*
+tests
+redteam*
+poolicy/testing.py
+dist
+build
+*.egg-info
+deploy
