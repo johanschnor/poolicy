@@ -25,3 +25,8 @@ tests/
 redteam.py
 redteam_connectors.py
 poolicy/testing.py
+
+# Packaging
+dist/
+build/
+*.egg-info/

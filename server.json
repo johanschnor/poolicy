@@ -1,0 +1,51 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.johanschnor/poolicy",
+  "title": "poolicy",
+  "description": "Guardrail proxy for AI agents: hides personal data, enforces limits, human approval, audit log.",
+  "repository": {
+    "url": "https://github.com/johanschnor/poolicy",
+    "source": "github"
+  },
+  "version": "0.1.0",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "poolicy",
+      "version": "0.1.0",
+      "runtimeHint": "uvx",
+      "transport": { "type": "stdio" },
+      "packageArguments": [
+        {
+          "type": "named",
+          "name": "--db",
+          "description": "SQLite database created with: poolicy-admin --db PATH init",
+          "isRequired": true,
+          "format": "filepath",
+          "valueHint": "db_path"
+        },
+        {
+          "type": "named",
+          "name": "--case",
+          "description": "The case the agent works on. Chosen by you, not by the agent.",
+          "isRequired": true,
+          "valueHint": "case_id"
+        }
+      ],
+      "environmentVariables": [
+        {
+          "name": "POOLICY_DB_KEY",
+          "description": "Optional key for database encryption (needs the crypto extra).",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "POOLICY_CONFIG",
+          "description": "Optional path to poolicy.config.json with connectors (Shopify, IMAP, SQL, e-conomic).",
+          "isRequired": false,
+          "format": "filepath"
+        }
+      ]
+    }
+  ]
+}

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 
-DEFAULT_POLICY_PATH = Path(__file__).resolve().parent.parent / "policy.json"
+DEFAULT_POLICY_PATH = Path(__file__).resolve().parent / "policy.json"
 
 
 @dataclass(frozen=True)

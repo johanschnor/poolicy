@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "poolicy"
+version = "0.1.0"
+description = "A deterministic barrier between AI agents, sensitive data and production actions (MCP server)."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+authors = [{ name = "johanschnor" }]
+keywords = ["mcp", "ai-agents", "guardrails", "pii", "policy", "approval", "audit"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: POSIX",
+    "Topic :: Security",
+]
+dependencies = []
+
+[project.optional-dependencies]
+crypto = ["cryptography>=42"]
+gemini = ["google-genai>=1.0"]
+
+[project.urls]
+Homepage = "https://github.com/johanschnor/poolicy"
+Source = "https://github.com/johanschnor/poolicy"
+
+[project.scripts]
+poolicy = "poolicy.mcp_server:main"
+poolicy-mcp = "poolicy.mcp_server:main"
+poolicy-mcp-http = "poolicy.mcp_http:main"
+poolicy-admin = "poolicy.admin:main"
+poolicy-dashboard = "poolicy.dashboard:main"
+poolicy-slack = "poolicy.slack_approvals:main"
+poolicy-model-proxy = "poolicy.model_proxy:main"
+poolicy-claim-hook = "poolicy.claim_hook:main"
+
+[tool.setuptools]
+packages = ["poolicy", "poolicy.connectors"]
+
+[tool.setuptools.package-data]
+poolicy = ["policy.json"]
+
+[tool.setuptools.exclude-package-data]
+poolicy = ["testing.py"]

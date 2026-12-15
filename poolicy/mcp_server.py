@@ -157,7 +157,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="poolicy MCP server (the proxy in front of an AI agent)")
     ap.add_argument("--db", required=True, help="SQLite file created with python3 -m poolicy.admin init")
     ap.add_argument("--case", required=True, help="The case the agent works on; chosen by you, not by the agent")
-    ap.add_argument("--policy", help="Path to policy.json (default: the project's)")
+    ap.add_argument("--policy", help="Path to policy.json (default: the one shipped with poolicy)")
     ap.add_argument("--audit", help="Path to the audit log (default: next to the database)")
     a = ap.parse_args(argv)
     try:

@@ -52,11 +52,11 @@ rm -rf /opt/poolicy/poolicy.old
 [ -d /opt/poolicy/poolicy ] && mv /opt/poolicy/poolicy /opt/poolicy/poolicy.old
 mv /opt/poolicy/poolicy.new /opt/poolicy/poolicy
 rm -rf /opt/poolicy/poolicy.old
-install -m 644 -o root -g root "$SRC/policy.json" /opt/poolicy/policy.default.json
+install -m 644 -o root -g root "$SRC/poolicy/policy.json" /opt/poolicy/policy.default.json
 
 # Setup: only if it does not exist, so your changes are kept
 install -d -m 750 -o root -g poolicy /etc/poolicy /etc/poolicy/tls
-[ -f /etc/poolicy/policy.json ] || install -m 640 -o root -g poolicy "$SRC/policy.json" /etc/poolicy/policy.json
+[ -f /etc/poolicy/policy.json ] || install -m 640 -o root -g poolicy "$SRC/poolicy/policy.json" /etc/poolicy/policy.json
 [ -f /etc/poolicy/poolicy.env ] || install -m 640 -o root -g poolicy "$SRC/deploy/poolicy.env.example" /etc/poolicy/poolicy.env
 if [ ! -f /etc/poolicy/poolicy.config.json ]; then
     printf '{\n  "_comment": "Connectors. See poolicy.config.example.json. Secrets go in poolicy.env."\n}\n' \

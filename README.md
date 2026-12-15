@@ -1,9 +1,11 @@
 # poolicy
 
+<!-- mcp-name: io.github.johanschnor/poolicy -->
+
 A deterministic barrier between an AI agent, sensitive data and production actions. Python standard library only. Encrypting the database in production also uses the `cryptography` package.
 
 - **[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md):** the agent's code of conduct. Every section points to the code that enforces it.
-- **[policy.json](policy.json):** the limits as versioned configuration.
+- **[poolicy/policy.json](poolicy/policy.json):** the limits as versioned configuration. Pass your own copy with `--policy`.
 - **`poolicy/redaction.py`:** the data barrier. The model sees `[[CPR_1]]`, never `010190-1234`.
 - **`poolicy/names.py`:** name detection in free text in Danish and English, with no extra packages. Turn it off with `redaction.free_text_names` in `policy.json`.
 - **`poolicy/guardrail.py`:** the rules as a pure function.
@@ -19,6 +21,16 @@ A deterministic barrier between an AI agent, sensitive data and production actio
 - **`poolicy/admin.py`, `poolicy/slack_approvals.py`, `poolicy/dashboard.py`, `poolicy/sqlite_store.py`:** cases, users and approvals from the terminal, Slack or a web dashboard, and durable state in SQLite. See below.
 - **`deploy/`, `poolicy/ops.py`, `poolicy/serving.py`, `poolicy/crypto.py`:** installation on a shared internal machine with HTTPS, an encrypted database, backups and a setup check. See "Running on a shared internal machine".
 - **`agent_demo.py`:** the loop run with a scripted model. A real model is plugged in by implementing `ChatModel`.
+
+## Install
+
+```bash
+pip install poolicy
+```
+
+This gives the commands `poolicy-mcp`, `poolicy-mcp-http`, `poolicy-admin`, `poolicy-dashboard`, `poolicy-slack`, `poolicy-model-proxy` and `poolicy-claim-hook`. `python3 -m poolicy.admin` and the other module forms work too. Database encryption needs `pip install "poolicy[crypto]"`.
+
+From a clone of this repository, `pip install -e .` does the same. The demos run straight from the clone:
 
 ```bash
 python3 demo.py
@@ -55,16 +67,15 @@ Real orders are imported from a JSON list with `import-orders orders.json` (the 
 **2. Connect the agent.** Claude Code:
 
 ```bash
-claude mcp add poolicy -e PYTHONPATH=/Users/johanschnor/Desktop/Kodeprojekter/poolicy -- python3 -m poolicy.mcp_server --db $HOME/poolicy-data/poolicy.db --case CASE-1
+claude mcp add poolicy -- poolicy-mcp --db $HOME/poolicy-data/poolicy.db --case CASE-1
 ```
 
 Codex (`~/.codex/config.toml`):
 
 ```toml
 [mcp_servers.poolicy]
-command = "python3"
-args = ["-m", "poolicy.mcp_server", "--db", "/Users/YOU/poolicy-data/poolicy.db", "--case", "CASE-1"]
-env = { PYTHONPATH = "/Users/johanschnor/Desktop/Kodeprojekter/poolicy" }
+command = "poolicy-mcp"
+args = ["--db", "/Users/YOU/poolicy-data/poolicy.db", "--case", "CASE-1"]
 ```
 
 Claude Desktop (`claude_desktop_config.json`) uses the same command under `mcpServers`.
