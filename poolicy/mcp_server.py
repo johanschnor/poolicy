@@ -18,6 +18,7 @@ import sys
 from typing import Any
 
 from .agent_loop import TOOL_SPECS_EN, coerce_args
+from .concurrency import KeyedLocks
 from .sqlite_store import build_proxy
 
 PROTOCOL_VERSION = "2025-06-18"
@@ -57,6 +58,9 @@ def tool_list(proxy=None) -> list[dict[str, Any]]:
                          for s in specs]
 
 
+CASE_LOCKS = KeyedLocks()
+
+
 class CaseTools:
     """Værktøjerne for én sag. Delt af stdio- og HTTP-transporten."""
 
@@ -69,6 +73,11 @@ class CaseTools:
         cases.save(self.case)
 
     def call_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        # Kald i samme sag kører efter hinanden (sagens vault og tællere deles); andre sager samtidig.
+        with CASE_LOCKS(self.case.case_id):
+            return self._call_tool(name, args)
+
+    def _call_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         if name == "get_case":
             self.proxy.audit.append("tool_call", case_id=self.case.case_id, tool="get_case", args={},
                                     operator=self.case.operator)

@@ -302,8 +302,9 @@ Kør `sudo sh deploy/install.sh` igen for at opdatere koden. Data, opsætning og
 
 **Medarbejdernes agenter** forbinder til `https://poolicy.firma.local:8765/mcp` med login i browseren eller et API-token fra `sudo poolicy-admin issue-token`. Se "MCP over HTTP med login" ovenfor.
 
+**Mange på én gang:** Serverne svarer mange samtidig, som standard op til 32 forbindelser pr. tjeneste (`POOLICY_MAX_CONNECTIONS`); flere får `503` og prøver igen. Opslag, mails og sider kører samtidig, så et langsomt kald til fx e-conomic ikke holder andre hen. Det, der kan flytte penge eller ændre data, sker én ad gangen på tværs af alle tjenester: refusioner, skrivende værktøjer, godkendelser og afvisninger. Ellers kunne to samtidige kald begge se, at der var plads under en grænse, og begge blive udført. Kald i samme sag kører efter hinanden. En klient, der tier, bliver afbrudt efter 15 sekunder.
+
 **Grænser:**
-- **Én forespørgsel ad gangen.** Serverne behandler én forespørgsel ad gangen. Det rækker til et mindre firma, men et langsomt opslag i fx e-conomic får de andre til at vente. En klient, der tier, bliver afbrudt efter 15 sekunder.
 - **Slack kræver en offentlig adresse.** Slack skal kunne nå maskinen udefra for at sende klik på knapperne. Kan den ikke det, så brug dashboardet.
 - **Claude.ai kræver også en offentlig adresse.** Claude.ai kører hos Anthropic og kan ikke nå en intern adresse. Claude Code og Claude Desktop på firmaets netværk kan.
 - **Backup ligger på samme maskine.** Kopiér `/var/backups/poolicy` videre til jeres normale backup, så kopierne ikke forsvinder sammen med maskinen.

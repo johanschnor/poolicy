@@ -21,14 +21,15 @@ import html
 import json
 import secrets
 import sys
+import threading
 import time
 import urllib.parse
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
 from typing import Any
 
 from .auth import AuthStore, Principal
 from .mcp_server import CaseTools, handle_jsonrpc
-from .serving import CLIENT_TIMEOUT, add_tls_args, enable_tls, health
+from .serving import CLIENT_TIMEOUT, add_tls_args, enable_tls, health, make_server
 from .sqlite_store import build_proxy
 
 MAX_BODY = 1_000_000
@@ -56,6 +57,7 @@ class App:
         self._tools: dict[tuple[str, str], CaseTools] = {}
         self._sessions: dict[str, tuple[str, str]] = {}
         self._pending: dict[str, dict[str, Any]] = {}
+        self._lock = threading.Lock()      # de tre ordbøger ovenfor deles af alle forespørgsler
 
     @staticmethod
     def _origin(url: str) -> str:
@@ -64,9 +66,19 @@ class App:
 
     def tools_for(self, p: Principal) -> CaseTools:
         key = (p.case_id, p.username)
-        if key not in self._tools:
-            self._tools[key] = CaseTools(self.proxy, self.cases, p.case_id, operator=p.username)
-        return self._tools[key]
+        with self._lock:
+            t = self._tools.get(key)
+        if t is not None:
+            return t
+        from .mcp_server import CASE_LOCKS
+        with CASE_LOCKS(p.case_id):        # to første kald i samme sag må ikke begge indlæse den
+            with self._lock:
+                t = self._tools.get(key)
+            if t is None:
+                t = CaseTools(self.proxy, self.cases, p.case_id, operator=p.username)
+                with self._lock:
+                    self._tools[key] = t
+        return t
 
     def audit(self, event: str, **data: Any) -> None:
         self.proxy.audit.append(event, **data)
@@ -111,13 +123,15 @@ class App:
             return 400, page("Ugyldig anmodning", "<p>Klienten skal bruge PKCE (S256).</p>")
         if q.get("resource") and q["resource"].rstrip("/") != self.resource:
             return 400, page("Ugyldig anmodning", "<p>Anmodningen gælder en anden server.</p>")
-        self._gc_pending()
         req = secrets.token_urlsafe(24)
-        self._pending[req] = {**q, "at": time.time()}
+        with self._lock:
+            self._gc_pending()
+            self._pending[req] = {**q, "at": time.time()}
         return 200, login_form(req, self._client_name(cid), urllib.parse.urlsplit(redirect).netloc)
 
     def finish_authorize(self, form: dict[str, str]) -> tuple[int, str, str | None]:
-        pend = self._pending.get(form.get("req", ""))
+        with self._lock:
+            pend = self._pending.get(form.get("req", ""))
         if pend is None:
             return 400, page("Udløbet", "<p>Login-siden er udløbet. Start forbindelsen forfra.</p>"), None
         user, case_id = form.get("username", "").strip(), form.get("case_id", "").strip()
@@ -132,7 +146,9 @@ class App:
         if not self.auth.has_access(user, case_id):
             self.audit("login_case_denied", username=user, case_id=case_id)
             return 403, login_form(form["req"], client_name, host, f"Du har ikke adgang til sagen {html.escape(case_id)}."), None
-        del self._pending[form["req"]]
+        with self._lock:      # kun én kode pr. login-side, også ved to samtidige indsendelser
+            if self._pending.pop(form["req"], None) is None:
+                return 400, page("Udløbet", "<p>Login-siden er udløbet. Start forbindelsen forfra.</p>"), None
         code = self.auth.issue_code(client_id=pend["client_id"], redirect_uri=pend["redirect_uri"],
                                     challenge=pend["code_challenge"], username=user, case_id=case_id)
         self.audit("login_succeeded", username=user, case_id=case_id, client_id=pend["client_id"])
@@ -188,10 +204,12 @@ class App:
         sid = headers.get("mcp-session-id")
         if msg.get("method") == "initialize":
             sid = secrets.token_urlsafe(24)
-            self._sessions[sid] = (p.username, p.case_id)
+            with self._lock:
+                self._sessions[sid] = (p.username, p.case_id)
             extra["Mcp-Session-Id"] = sid
         elif sid is not None:
-            owner = self._sessions.get(sid)
+            with self._lock:
+                owner = self._sessions.get(sid)
             if owner is None:
                 return 404, {}, None                       # klienten skal initialisere igen
             if owner != (p.username, p.case_id):
@@ -204,9 +222,10 @@ class App:
     def end_session(self, headers: dict[str, str]) -> int:
         sid = headers.get("mcp-session-id")
         p = self.auth.authenticate(headers.get("authorization", "")[7:].strip())
-        if sid and p and self._sessions.get(sid) == (p.username, p.case_id):
-            del self._sessions[sid]
-            return 204
+        with self._lock:
+            if sid and p and self._sessions.get(sid) == (p.username, p.case_id):
+                del self._sessions[sid]
+                return 204
         return 404
 
     def origin_ok(self, headers: dict[str, str]) -> bool:
@@ -354,7 +373,7 @@ def main(argv: list[str] | None = None) -> int:
     app = App(a.db, public, policy_path=a.policy, allowed_origins=tuple(a.allow_origin))
     handler = make_handler(app)
     handler.timeout = CLIENT_TIMEOUT
-    server = HTTPServer((a.host, a.port), handler)
+    server = make_server((a.host, a.port), handler, db=app.proxy.db)
     enable_tls(server, a.tls_cert, a.tls_key)
     print(f"poolicy MCP: {public}/mcp  (lytter på {a.host}:{a.port})", flush=True)
     try:

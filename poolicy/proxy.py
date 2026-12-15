@@ -20,6 +20,7 @@ from typing import Any, Callable, Optional
 
 from .approvals import ApprovalQueue, Approver, Ticket
 from .audit import AuditLog
+from .concurrency import ActionLock
 from .guardrail import Decision, evaluate_refund
 from .policy import Policy
 from .redaction import UnknownTokenError, Vault
@@ -137,6 +138,10 @@ class GuardrailProxy:
         self.clock = clock
         self.state = state or ProxyState()
         self.db = None                      # sat af sqlite_store.build_proxy
+        # Kontrol og udførelse af skrivende handlinger sker én ad gangen. Ellers kunne to samtidige
+        # kald begge se plads under dagsgrænsen eller på ordren og begge udføre. build_proxy giver en
+        # lås, der også gælder mellem processer.
+        self.action_lock = ActionLock()
         self.connectors = tuple(connectors)
         self._connector_tools: dict[str, tuple[Any, Any]] = {}
         for c in self.connectors:
@@ -264,6 +269,10 @@ class GuardrailProxy:
             self.audit.append("input_flagged", case_id=case.case_id, source=tool, patterns=found)
 
     def _connector_write(self, case: CaseContext, conn, tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        with self.action_lock:
+            return self._connector_write_locked(case, conn, tool, args)
+
+    def _connector_write_locked(self, case: CaseContext, conn, tool: str, args: dict[str, Any]) -> dict[str, Any]:
         digest = hashlib.sha256(json.dumps(args, sort_keys=True, default=str).encode()).hexdigest()[:16]
         key = f"{case.case_id}:{tool}:{digest}"
         done = self.state.executed(key)
@@ -339,6 +348,10 @@ class GuardrailProxy:
         }
 
     def _issue_refund(self, case: CaseContext, args: dict[str, Any]) -> dict[str, Any]:
+        with self.action_lock:
+            return self._issue_refund_locked(case, args)
+
+    def _issue_refund_locked(self, case: CaseContext, args: dict[str, Any]) -> dict[str, Any]:
         key = f"{case.case_id}:{args.get('order_id')}:{args.get('amount_ore')}"
 
         # §9: idempotens, før noget andet tælles eller udføres.
@@ -377,6 +390,10 @@ class GuardrailProxy:
     # --- Menneskelig godkendelse (kaldes fra godkendelses-UI, aldrig af agenten) ---
 
     def approve(self, ticket_id: str, approver: Approver, case: CaseContext) -> dict[str, Any]:
+        with self.action_lock:
+            return self._approve_locked(ticket_id, approver, case)
+
+    def _approve_locked(self, ticket_id: str, approver: Approver, case: CaseContext) -> dict[str, Any]:
         ticket = self.queue.get(ticket_id)
         err = self._check_approval(ticket, approver, case)
         if err:
@@ -439,6 +456,10 @@ class GuardrailProxy:
         return {"status": "executed", "code": "APPROVED_BY_HUMAN", "receipt": receipt}
 
     def reject(self, ticket_id: str, approver: Approver, note: str = "") -> dict[str, Any]:
+        with self.action_lock:
+            return self._reject_locked(ticket_id, approver, note)
+
+    def _reject_locked(self, ticket_id: str, approver: Approver, note: str) -> dict[str, Any]:
         ticket = self.queue.get(ticket_id)
         if ticket is None or ticket.status != "pending" or approver.kind != "human":
             return self._blocked("APPROVAL_INVALID", "Kan ikke afvise denne sag.")

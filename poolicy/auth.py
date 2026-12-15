@@ -132,12 +132,19 @@ class AuthStore:
         return n >= LOCKOUT_FAILURES
 
     def login(self, username: str, password: str) -> bool:
-        if self.locked_out(username):
+        # Forsøget tælles som fejlet, FØR adgangskoden tjekkes, og slettes igen ved succes. Ellers
+        # kunne mange samtidige gæt alle komme forbi spærringen, før det første var registreret.
+        attempt = self.db.execute("INSERT INTO login_failures VALUES (?,?)", (username, self.clock())).lastrowid
+        since = self.clock() - LOCKOUT_WINDOW
+        earlier = self.db.execute("SELECT COUNT(*) FROM login_failures WHERE username=? AND at>? AND rowid<?",
+                                  (username, since, attempt)).fetchone()[0]
+        if earlier >= LOCKOUT_FAILURES:
+            self.db.execute("DELETE FROM login_failures WHERE rowid=?", (attempt,))   # spærret: tæller ikke
             return False
         r = self.db.execute("SELECT pw_hash, disabled FROM users WHERE username=?", (username,)).fetchone()
         ok = check_password(password, r["pw_hash"] if r else _DUMMY_HASH) and r is not None and not r["disabled"]
-        if not ok:
-            self.db.execute("INSERT INTO login_failures VALUES (?,?)", (username, self.clock()))
+        if ok:
+            self.db.execute("DELETE FROM login_failures WHERE rowid=?", (attempt,))
         return ok
 
     # --- OAuth-klienter (dynamisk registrering) ---
@@ -164,8 +171,9 @@ class AuthStore:
         r = self.db.execute("SELECT * FROM auth_codes WHERE code_hash=?", (_h(code),)).fetchone()
         if r is None:
             return None
-        self.db.execute("UPDATE auth_codes SET used=1 WHERE code_hash=?", (_h(code),))
-        if r["used"]:   # genbrugt kode: tilbagekald alt, der blev udstedt med den (OAuth 2.1)
+        # Atomisk: kun ét af to samtidige forsøg kan bruge koden.
+        first = self.db.execute("UPDATE auth_codes SET used=1 WHERE code_hash=? AND used=0", (_h(code),)).rowcount == 1
+        if not first:   # genbrugt kode: tilbagekald alt, der blev udstedt med den (OAuth 2.1)
             self.revoke(username=r["username"], client_id=r["client_id"])
             return None
         if (r["expires_at"] < self.clock() or r["client_id"] != client_id or r["redirect_uri"] != redirect_uri
@@ -199,7 +207,10 @@ class AuthStore:
         r = self._valid(refresh_token, "refresh")
         if r is None or r["client_id"] != client_id:
             return None
-        self.db.execute("UPDATE tokens SET revoked=1 WHERE token_hash=?", (_h(refresh_token),))   # rotation
+        # Rotation, atomisk: to samtidige forsøg med samme refresh-token giver kun ét nyt sæt.
+        if self.db.execute("UPDATE tokens SET revoked=1 WHERE token_hash=? AND revoked=0",
+                           (_h(refresh_token),)).rowcount != 1:
+            return None
         if not self.has_access(r["username"], r["case_id"]):
             return None
         return self.issue_tokens(Principal(r["username"], r["case_id"], client_id))

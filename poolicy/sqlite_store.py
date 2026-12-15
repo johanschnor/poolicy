@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import threading
 from pathlib import Path
 from typing import Any, Optional
 
@@ -44,15 +45,20 @@ CREATE TABLE IF NOT EXISTS cases (
 """
 
 
+def _open(path: str | Path) -> sqlite3.Connection:
+    db = sqlite3.connect(str(path), timeout=30, isolation_level=None)   # autocommit; BEGIN ved behov
+    db.row_factory = sqlite3.Row
+    db.execute("PRAGMA secure_delete=ON")   # slettet indhold overskrives, så det ikke kan findes i filen bagefter
+    return db
+
+
 def connect(path: str | Path) -> sqlite3.Connection:
     p = Path(path)
     if str(path) != ":memory:" and not p.exists():
         # Ny database oprettes med 0600 uanset umask; SQLite giver -wal og -shm samme rettigheder.
         os.close(os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
-    db = sqlite3.connect(str(path), timeout=10, isolation_level=None)   # autocommit; BEGIN ved behov
-    db.row_factory = sqlite3.Row
-    db.execute("PRAGMA journal_mode=WAL")
-    db.execute("PRAGMA secure_delete=ON")   # slettet indhold overskrives, så det ikke kan findes i filen bagefter
+    db = _open(path)
+    db.execute("PRAGMA journal_mode=WAL")   # læsere og én skriver samtidig; gemmes i filen
     db.executescript(SCHEMA)
     cols = {r["name"] for r in db.execute("PRAGMA table_info(cases)")}
     if "scopes" not in cols:     # databaser fra før forbindelserne
@@ -60,6 +66,41 @@ def connect(path: str | Path) -> sqlite3.Connection:
     if "approvals" not in {r["name"] for r in db.execute("PRAGMA table_info(tickets)")}:   # før fire øjne
         db.execute("ALTER TABLE tickets ADD COLUMN approvals TEXT NOT NULL DEFAULT '[]'")
     return db
+
+
+class ThreadLocalDB:
+    """Én SQLite-forbindelse pr. tråd, så serverne kan svare flere på én gang.
+
+    En sqlite3-forbindelse må ikke deles mellem tråde. Hver tråd får sin egen, præcis som hver
+    proces altid har haft sin egen; transaktioner (BEGIN IMMEDIATE) og compare-and-swap virker derfor
+    som mellem processer. En forbindelse lukkes, når dens tråd slutter."""
+
+    def __init__(self, path: str | Path, first: sqlite3.Connection):
+        self.path = str(path)
+        self._local = threading.local()
+        self._local.conn = first
+
+    def _conn(self) -> sqlite3.Connection:
+        c = getattr(self._local, "conn", None)
+        if c is None:
+            c = self._local.conn = _open(self.path)
+        return c
+
+    def execute(self, sql: str, params=()) -> sqlite3.Cursor:
+        return self._conn().execute(sql, params)
+
+    def executescript(self, sql: str) -> sqlite3.Cursor:
+        return self._conn().executescript(sql)
+
+    def release_thread(self) -> None:
+        """Luk denne tråds forbindelse (kaldes, når en forespørgsel er færdig)."""
+        self.close()
+
+    def close(self) -> None:
+        c = getattr(self._local, "conn", None)
+        if c is not None:
+            c.close()
+            self._local.conn = None
 
 
 class SqliteOrders:
@@ -244,7 +285,11 @@ def build_proxy(db_path: str | Path, *, policy_path: str | Path | None = None, a
 
     from .crypto import check_startup, from_env
 
-    db = connect(db_path)
+    from .concurrency import ActionLock
+
+    db: Any = connect(db_path)
+    if str(db_path) != ":memory:":
+        db = ThreadLocalDB(db_path, db)
     cipher = from_env()            # uden POOLICY_DB_KEY: ingen kryptering (doctor melder det)
     check_startup(db, cipher)
     cfg = load_config(db_path, config_path)
@@ -257,4 +302,7 @@ def build_proxy(db_path: str | Path, *, policy_path: str | Path | None = None, a
                            payments=payments, audit=audit, queue=SqliteApprovalQueue(db, cipher),
                            state=SqliteProxyState(db, cipher), connectors=connectors if connectors is not None else cfg.connectors)
     proxy.db, proxy.cipher = db, cipher
+    if str(db_path) != ":memory:":
+        # Skrivende handlinger én ad gangen på tværs af tråde og processer, der deler databasen.
+        proxy.action_lock = ActionLock(str(db_path) + ".lock")
     return proxy, SqliteCases(db, cipher)

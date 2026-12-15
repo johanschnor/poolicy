@@ -20,13 +20,13 @@ import json
 import sys
 import time
 import urllib.parse
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
 from typing import Any
 
 from .approvals import Approver, Ticket
 from .auth import AuthStore
 from .policy import format_dkk
-from .serving import CLIENT_TIMEOUT, add_tls_args, enable_tls, health
+from .serving import CLIENT_TIMEOUT, add_tls_args, enable_tls, health, make_server
 from .sqlite_store import build_proxy
 
 COOKIE = "poolicy_session"
@@ -295,7 +295,7 @@ def main(argv: list[str] | None = None) -> int:
     app = Dashboard(a.db, public_url=public, policy_path=a.policy)
     handler = make_handler(app)
     handler.timeout = CLIENT_TIMEOUT
-    server = HTTPServer((a.host, a.port), handler)
+    server = make_server((a.host, a.port), handler, db=app.proxy.db)
     enable_tls(server, a.tls_cert, a.tls_key)
     print(f"poolicy dashboard: {public}/", flush=True)
     try:

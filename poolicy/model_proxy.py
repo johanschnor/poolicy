@@ -35,12 +35,13 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import OrderedDict
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from typing import Any
 
 from .audit import AuditLog
 from .policy import load_policy
 from .redaction import TOKEN_RE, Vault
+from .serving import make_server
 
 # Felter, der beskriver strukturen og ikke indeholder brugerens tekst.
 STRUCTURAL = frozenset({"model", "role", "type", "id", "tool_use_id", "tool_call_id", "call_id", "name",
@@ -208,7 +209,7 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     proxy = ModelProxy(a.upstream, audit=AuditLog(a.audit) if a.audit else None,
                        policy=load_policy(a.policy) if a.policy else None)
-    server = ThreadingHTTPServer((a.host, a.port), make_handler(proxy))
+    server = make_server((a.host, a.port), make_handler(proxy))
     print(f"poolicy model-proxy på http://{a.host}:{a.port} -> {proxy.upstream}", file=sys.stderr)
     try:
         server.serve_forever()

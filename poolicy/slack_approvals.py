@@ -26,15 +26,16 @@ import hmac
 import json
 import os
 import sys
+import threading
 import time
 import urllib.parse
 import urllib.request
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
 from typing import Any, Callable
 
 from .approvals import Approver, Ticket
 from .policy import format_dkk
-from .serving import CLIENT_TIMEOUT, add_tls_args, enable_tls
+from .serving import CLIENT_TIMEOUT, add_tls_args, enable_tls, make_server
 from .sqlite_store import build_proxy
 
 MAX_AGE_SECONDS = 300
@@ -278,20 +279,20 @@ def serve(app: SlackApprovals, host: str, port: int, sync_every: float = 3.0,
             pass
 
     Handler.timeout = CLIENT_TIMEOUT
-    server = HTTPServer((host, port), Handler)
-    server.timeout = 1.0
+    server = make_server((host, port), Handler, db=app.proxy.db)
     scheme = "https" if enable_tls(server, *tls) else "http"
     print(f"Lytter på {scheme}://{host}:{port}/slack/interactions · synkroniserer køen hvert {sync_every:g}. sekund")
-    last = 0.0
-    while True:
-        server.handle_request()
-        if time.monotonic() - last >= sync_every:
+
+    def sync_loop() -> None:     # i sin egen tråd, så klik fra Slack besvares, mens køen synkroniseres
+        while True:
             try:
                 app.sync()
             except Exception as exc:
                 print(f"sync fejlede: {type(exc).__name__}: {exc}", file=sys.stderr)
-            last = time.monotonic()
+            time.sleep(sync_every)
 
+    threading.Thread(target=sync_loop, name="slack-sync", daemon=True).start()
+    server.serve_forever()
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="poolicy: godkendelser i Slack")

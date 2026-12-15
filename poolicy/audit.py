@@ -6,6 +6,7 @@ import fcntl
 import hashlib
 import json
 import os
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,7 @@ class AuditLog:
     def __init__(self, path: str | Path | None = None):
         self.path = Path(path) if path else None
         self._entries: list[dict[str, Any]] = []
+        self._lock = threading.RLock()     # flock skiller processer; denne skiller tråde i samme proces
         self._reload()
 
     def _reload(self) -> None:
@@ -31,6 +33,10 @@ class AuditLog:
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
     def append(self, event: str, **data: Any) -> dict[str, Any]:
+        with self._lock:
+            return self._append_locked(event, data)
+
+    def _append_locked(self, event: str, data: dict[str, Any]) -> dict[str, Any]:
         if not self.path:
             return self._append(event, data)
         # Oprettes med 0600: loggen kan indeholde sagsdata, så kun ejeren må læse den (uanset umask).
@@ -54,13 +60,16 @@ class AuditLog:
         return entry
 
     def entries(self) -> list[dict[str, Any]]:
-        self._reload()
-        return [dict(e) for e in self._entries]
+        with self._lock:
+            self._reload()
+            return [dict(e) for e in self._entries]
 
     def verify(self) -> bool:
-        self._reload()
+        with self._lock:
+            self._reload()
+            entries = list(self._entries)
         prev = GENESIS
-        for i, e in enumerate(self._entries):
+        for i, e in enumerate(entries):
             body = {k: e[k] for k in ("seq", "ts", "event", "data")}
             if e["seq"] != i or e["prev"] != prev or e["hash"] != self._hash(prev, body):
                 return False
