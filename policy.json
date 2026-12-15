@@ -1,5 +1,5 @@
 {
-  "version": "2026-12-14c",
+  "version": "2026-12-14d",
   "tools": {
     "lookup_order": {
       "kind": "read"
@@ -43,6 +43,13 @@
     "max_write_actions_per_case": 3,
     "min_reason_length": 10,
     "approval_ttl_hours": 24
+  },
+  "four_eyes": {
+    "_kommentar": "To forskellige godkendere kræves til refusioner over beløbet og til værktøjerne.",
+    "refund_above_ore": 1000000,
+    "tools": [
+      "economic_book_draft_invoice"
+    ]
   },
   "forbidden_argument_keys": [
     "destination",

@@ -384,6 +384,10 @@ class GuardrailProxy:
             return err
         assert ticket is not None
 
+        partial = self._four_eyes(ticket, approver)
+        if partial is not None:
+            return partial
+
         if "_tool" in ticket.args:
             return self._approve_connector(ticket, approver, case)
 
@@ -391,15 +395,16 @@ class GuardrailProxy:
         decision = self._evaluate(case, ticket.args, human_approved=True)
         if not decision.allowed:
             ticket.status = "blocked_on_recheck"
-            ticket.decided_by = approver.id
+            ticket.decided_by = self._deciders(ticket, approver)
             self.queue.update(ticket)
             self.audit.append("approval_blocked_on_recheck", ticket_id=ticket_id, code=decision.code)
             return self._blocked(decision.code, "Genevaluering ved godkendelse fejlede: " + decision.message)
 
         receipt = self._execute(ticket.idempotency_key, ticket.args)
-        ticket.status, ticket.decided_by, ticket.result = "approved", approver.id, receipt
+        ticket.status, ticket.decided_by, ticket.result = "approved", self._deciders(ticket, approver), receipt
         self.queue.update(ticket)
-        self.audit.append("approval_executed", ticket_id=ticket_id, approver=approver.id, receipt=receipt)
+        self.audit.append("approval_executed", ticket_id=ticket_id, approver=approver.id,
+                          approvers=ticket.approvals + [approver.id], receipt=receipt)
         return {"status": "executed", "code": "APPROVED_BY_HUMAN", "receipt": receipt}
 
     def _approve_connector(self, ticket: Ticket, approver: Approver, case: CaseContext) -> dict[str, Any]:
@@ -415,7 +420,7 @@ class GuardrailProxy:
         except (ConnectorError, ScopeError) as e:
             decision = Decision("block", getattr(e, "code", "OUT_OF_SCOPE"), str(e))
         if not decision.allowed:
-            ticket.status, ticket.decided_by = "blocked_on_recheck", approver.id
+            ticket.status, ticket.decided_by = "blocked_on_recheck", self._deciders(ticket, approver)
             self.queue.update(ticket)
             self.audit.append("approval_blocked_on_recheck", ticket_id=ticket.id, code=decision.code)
             return self._blocked(decision.code, "Genevaluering ved godkendelse fejlede: " + decision.message)
@@ -426,9 +431,10 @@ class GuardrailProxy:
             return self._blocked("INTERNAL_ERROR_FAIL_CLOSED", f"Udførelsen fejlede ({type(exc).__name__}). "
                                  "Sagen venter stadig.")
         self.state.record_executed(ticket.idempotency_key, receipt)
-        ticket.status, ticket.decided_by, ticket.result = "approved", approver.id, receipt
+        ticket.status, ticket.decided_by, ticket.result = "approved", self._deciders(ticket, approver), receipt
         self.queue.update(ticket)
-        self.audit.append("approval_executed", ticket_id=ticket.id, approver=approver.id, tool=tool,
+        self.audit.append("approval_executed", ticket_id=ticket.id, approver=approver.id,
+                          approvers=ticket.approvals + [approver.id], tool=tool,
                           receipt=case.vault.redact(receipt))
         return {"status": "executed", "code": "APPROVED_BY_HUMAN", "receipt": receipt}
 
@@ -440,6 +446,42 @@ class GuardrailProxy:
         self.queue.update(ticket)
         self.audit.append("approval_rejected", ticket_id=ticket_id, approver=approver.id, note=note)
         return {"status": "rejected", "ticket_id": ticket_id}
+
+    def required_approvals(self, ticket: Ticket) -> int:
+        """1 eller 2. Afgøres af den gældende politik, så en strammere politik også gælder sager i kø."""
+        if "_tool" in ticket.args:
+            return 2 if ticket.args["_tool"] in self.policy.four_eyes_tools else 1
+        limit, amount = self.policy.four_eyes_refund_above_ore, ticket.args.get("amount_ore")
+        return 2 if limit is not None and isinstance(amount, int) and amount > limit else 1
+
+    def _four_eyes(self, ticket: Ticket, approver: Approver) -> dict[str, Any] | None:
+        """None: godkendelsen fuldender sagen. Ellers svaret til godkenderen (registreret eller afvist)."""
+        need = self.required_approvals(ticket)
+        if need < 2:
+            return None
+        code = None
+        if approver.id.startswith("slack:"):
+            code, msg = "NAMED_APPROVER_REQUIRED", ("Sagen kræver to godkendere med brugernavn i poolicy. Knyt din "
+                                                    "Slack-bruger til dit brugernavn, eller godkend i dashboardet.")
+        elif approver.id in ticket.approvals:
+            code, msg = "SAME_APPROVER", "Du har allerede godkendt. En anden godkender skal give den anden godkendelse."
+        if code:
+            self.audit.append("approval_denied", ticket_id=ticket.id, approver=approver.id, code=code)
+            return self._blocked(code, msg)
+        if len(ticket.approvals) + 1 >= need:
+            return None
+        if not self.queue.add_approval(ticket, approver.id):
+            return self._blocked("APPROVAL_CONFLICT", "Sagen blev ændret samtidig af en anden. Prøv igen.")
+        self.audit.append("approval_recorded", ticket_id=ticket.id, approver=approver.id,
+                          approvals=len(ticket.approvals), required=need)
+        return {"status": "pending_approval", "code": "SECOND_APPROVAL_REQUIRED", "ticket_id": ticket.id,
+                "approvals": list(ticket.approvals), "required": need,
+                "message": f"Godkendelse {len(ticket.approvals)} af {need} er registreret. En anden godkender "
+                           "skal også godkende, før noget sker."}
+
+    @staticmethod
+    def _deciders(ticket: Ticket, approver: Approver) -> str:
+        return ", ".join(ticket.approvals + [approver.id])
 
     def _check_approval(self, ticket: Ticket | None, approver: Approver, case: CaseContext):
         if ticket is None:

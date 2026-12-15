@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from .approvals import Ticket
+from .crypto import FieldCipher
 from .proxy import CaseContext, OrderRecord
 
 SCHEMA = """
@@ -51,25 +52,36 @@ def connect(path: str | Path) -> sqlite3.Connection:
     db = sqlite3.connect(str(path), timeout=10, isolation_level=None)   # autocommit; BEGIN ved behov
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA journal_mode=WAL")
+    db.execute("PRAGMA secure_delete=ON")   # slettet indhold overskrives, så det ikke kan findes i filen bagefter
     db.executescript(SCHEMA)
     cols = {r["name"] for r in db.execute("PRAGMA table_info(cases)")}
     if "scopes" not in cols:     # databaser fra før forbindelserne
         db.execute("ALTER TABLE cases ADD COLUMN scopes TEXT NOT NULL DEFAULT '{}'")
+    if "approvals" not in {r["name"] for r in db.execute("PRAGMA table_info(tickets)")}:   # før fire øjne
+        db.execute("ALTER TABLE tickets ADD COLUMN approvals TEXT NOT NULL DEFAULT '[]'")
     return db
 
 
 class SqliteOrders:
-    def __init__(self, db: sqlite3.Connection):
-        self.db = db
+    SECRET = ("customer_name", "customer_email", "payment_method")
+
+    def __init__(self, db: sqlite3.Connection, cipher: FieldCipher | None = None):
+        self.db, self.c = db, cipher or FieldCipher()
 
     def add(self, o: OrderRecord) -> None:
+        e = lambda col: self.c.enc(getattr(o, col), f"orders.{col}")
         self.db.execute("INSERT OR REPLACE INTO orders VALUES (?,?,?,?,?,?,?,?)",
-                        (o.order_id, o.customer_id, o.customer_name, o.customer_email, o.payment_method,
+                        (o.order_id, o.customer_id, e("customer_name"), e("customer_email"), e("payment_method"),
                          o.total_ore, o.refunded_ore, o.status))
 
     def get(self, order_id: str) -> Optional[OrderRecord]:
         r = self.db.execute("SELECT * FROM orders WHERE order_id=?", (order_id,)).fetchone()
-        return OrderRecord(**dict(r)) if r else None
+        if not r:
+            return None
+        d = dict(r)
+        for col in self.SECRET:
+            d[col] = self.c.dec(d[col], f"orders.{col}")
+        return OrderRecord(**d)
 
     def record_refund(self, order_id: str, amount_ore: int) -> None:
         self.db.execute(
@@ -110,15 +122,16 @@ class LedgerPayments:
 
 
 class SqliteProxyState:
-    def __init__(self, db: sqlite3.Connection):
-        self.db = db
+    def __init__(self, db: sqlite3.Connection, cipher: FieldCipher | None = None):
+        self.db, self.c = db, cipher or FieldCipher()
 
     def executed(self, key: str) -> Optional[dict[str, Any]]:
         r = self.db.execute("SELECT receipt FROM executed WHERE idempotency_key=?", (key,)).fetchone()
-        return json.loads(r["receipt"]) if r else None
+        return json.loads(self.c.dec(r["receipt"], "executed.receipt")) if r else None
 
     def record_executed(self, key: str, receipt: dict[str, Any]) -> None:
-        self.db.execute("INSERT OR IGNORE INTO executed VALUES (?,?)", (key, json.dumps(receipt)))
+        self.db.execute("INSERT OR IGNORE INTO executed VALUES (?,?)",
+                        (key, self.c.enc(json.dumps(receipt), "executed.receipt")))
 
     def auto_total(self, day: str) -> int:
         r = self.db.execute("SELECT total_ore FROM auto_totals WHERE day=?", (day,)).fetchone()
@@ -130,21 +143,23 @@ class SqliteProxyState:
 
 
 class SqliteApprovalQueue:
-    def __init__(self, db: sqlite3.Connection):
-        self.db = db
+    def __init__(self, db: sqlite3.Connection, cipher: FieldCipher | None = None):
+        self.db, self.c = db, cipher or FieldCipher()
 
-    @staticmethod
-    def _ticket(r: sqlite3.Row) -> Ticket:
+    def _ticket(self, r: sqlite3.Row) -> Ticket:
+        d = lambda col: json.loads(self.c.dec(r[col], f"tickets.{col}"))
         return Ticket(id=r["id"], case_id=r["case_id"], idempotency_key=r["idempotency_key"],
-                      args=json.loads(r["args"]), plan=json.loads(r["plan"]), requested_by=r["requested_by"],
+                      args=d("args"), plan=d("plan"), requested_by=r["requested_by"],
                       created_at=r["created_at"], expires_at=r["expires_at"], status=r["status"],
-                      decided_by=r["decided_by"], result=json.loads(r["result"]))
+                      decided_by=r["decided_by"], result=d("result"),
+                      approvals=json.loads(r["approvals"]))
 
     def submit(self, *, case_id, idempotency_key, args, plan, requested_by, now, ttl_seconds) -> Ticket:
         cur = self.db.execute(
             "INSERT INTO tickets (case_id, idempotency_key, args, plan, requested_by, created_at, expires_at, status) "
             "VALUES (?,?,?,?,?,?,?, 'pending')",
-            (case_id, idempotency_key, json.dumps(args), json.dumps(plan), requested_by, now, now + ttl_seconds))
+            (case_id, idempotency_key, self.c.enc(json.dumps(args), "tickets.args"),
+             self.c.enc(json.dumps(plan), "tickets.plan"), requested_by, now, now + ttl_seconds))
         tid = f"APR-{cur.lastrowid:04d}"
         self.db.execute("UPDATE tickets SET id=? WHERE seq=?", (tid, cur.lastrowid))
         return self.get(tid)  # type: ignore[return-value]
@@ -155,7 +170,18 @@ class SqliteApprovalQueue:
 
     def update(self, t: Ticket) -> None:
         self.db.execute("UPDATE tickets SET status=?, decided_by=?, result=? WHERE id=?",
-                        (t.status, t.decided_by, json.dumps(t.result), t.id))
+                        (t.status, t.decided_by, self.c.enc(json.dumps(t.result), "tickets.result"), t.id))
+
+    def add_approval(self, t: Ticket, approver_id: str) -> bool:
+        """Tilføj en godkendelse, hvis ingen andre har ændret sagen imens (dashboard, Slack og admin
+        er hver sin proces). Ellers kunne to samtidige første godkendelser blive til to."""
+        new = t.approvals + [approver_id]
+        cur = self.db.execute("UPDATE tickets SET approvals=? WHERE id=? AND status='pending' AND approvals=?",
+                              (json.dumps(new), t.id, json.dumps(t.approvals)))
+        if cur.rowcount != 1:
+            return False
+        t.approvals = new
+        return True
 
     def find_pending(self, idempotency_key: str) -> Optional[Ticket]:
         r = self.db.execute("SELECT * FROM tickets WHERE idempotency_key=? AND status='pending'",
@@ -170,24 +196,26 @@ class SqliteApprovalQueue:
 class SqliteCases:
     """Sager oprettes af systemet/et menneske, aldrig af agenten."""
 
-    def __init__(self, db: sqlite3.Connection):
-        self.db = db
+    def __init__(self, db: sqlite3.Connection, cipher: FieldCipher | None = None):
+        self.db, self.c = db, cipher or FieldCipher()
 
     def create(self, case_id: str, customer_id: str, order_ids: list[str], message: str = "",
                scopes: dict[str, list[str]] | None = None) -> None:
         self.db.execute("INSERT INTO cases (case_id, customer_id, order_ids, message, scopes) VALUES (?,?,?,?,?)",
-                        (case_id, customer_id, json.dumps(sorted(order_ids)), message, json.dumps(scopes or {})))
+                        (case_id, customer_id, json.dumps(sorted(order_ids)), self.c.enc(message, "cases.message"),
+                         self.c.enc(json.dumps(scopes or {}), "cases.scopes")))
 
     def message(self, case_id: str) -> str:
         r = self.db.execute("SELECT message FROM cases WHERE case_id=?", (case_id,)).fetchone()
-        return r["message"] if r else ""
+        return self.c.dec(r["message"], "cases.message") if r else ""
 
     def load(self, proxy, case_id: str) -> CaseContext:
         """Genskaber sagen med samme tokens: proxy.open_case registrerer værdier i fast rækkefølge."""
         r = self.db.execute("SELECT * FROM cases WHERE case_id=?", (case_id,)).fetchone()
         if r is None:
             raise KeyError(f"Sagen {case_id} findes ikke. Opret den med: python3 -m poolicy.admin open-case")
-        case = proxy.open_case(case_id, r["customer_id"], json.loads(r["order_ids"]), json.loads(r["scopes"]))
+        case = proxy.open_case(case_id, r["customer_id"], json.loads(r["order_ids"]),
+                               json.loads(self.c.dec(r["scopes"], "cases.scopes")))
         case.write_actions = r["write_actions"]
         case.taint = json.loads(r["taint"])
         return case
@@ -214,15 +242,19 @@ def build_proxy(db_path: str | Path, *, policy_path: str | Path | None = None, a
     from .policy import DEFAULT_POLICY_PATH, load_policy
     from .proxy import GuardrailProxy
 
+    from .crypto import check_startup, from_env
+
     db = connect(db_path)
+    cipher = from_env()            # uden POOLICY_DB_KEY: ingen kryptering (doctor melder det)
+    check_startup(db, cipher)
     cfg = load_config(db_path, config_path)
-    orders: Any = SqliteOrders(db)
+    orders: Any = SqliteOrders(db, cipher)
     payments: Any = LedgerPayments(db, orders)
     if cfg.shopify is not None:          # Shopify er kilden til ordrer og refusioner
         orders, payments = cfg.shopify.orders(), cfg.shopify.payments()
     audit = AuditLog(audit_path or Path(db_path).with_suffix(".audit.jsonl"))
     proxy = GuardrailProxy(policy=load_policy(policy_path or DEFAULT_POLICY_PATH), orders=orders,
-                           payments=payments, audit=audit, queue=SqliteApprovalQueue(db),
-                           state=SqliteProxyState(db), connectors=connectors if connectors is not None else cfg.connectors)
-    proxy.db = db
-    return proxy, SqliteCases(db)
+                           payments=payments, audit=audit, queue=SqliteApprovalQueue(db, cipher),
+                           state=SqliteProxyState(db, cipher), connectors=connectors if connectors is not None else cfg.connectors)
+    proxy.db, proxy.cipher = db, cipher
+    return proxy, SqliteCases(db, cipher)

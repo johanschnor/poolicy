@@ -28,6 +28,7 @@ class Ticket:
     status: TicketStatus = "pending"
     decided_by: str | None = None
     result: dict[str, Any] = field(default_factory=dict)
+    approvals: list[str] = field(default_factory=list)   # godkendere indtil nu (fire øjne)
 
 
 class ApprovalQueue:
@@ -60,6 +61,15 @@ class ApprovalQueue:
 
     def update(self, ticket: Ticket) -> None:
         """Gem en ændret sag. I hukommelsen er objektet allerede opdateret."""
+
+    def add_approval(self, ticket: Ticket, approver_id: str) -> bool:
+        """Tilføj en godkendelse, hvis ingen andre har ændret sagen imens."""
+        current = self._tickets.get(ticket.id)
+        if current is None or current.status != "pending" or current.approvals != ticket.approvals:
+            return False
+        current.approvals = ticket.approvals + [approver_id]
+        ticket.approvals = list(current.approvals)
+        return True
 
     def pending(self, now: float) -> list[Ticket]:
         for t in self._tickets.values():

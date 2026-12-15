@@ -32,7 +32,8 @@ from .sqlite_store import build_proxy
 COOKIE = "poolicy_session"
 STATUS = {"pending": ("Venter", "#b26b00"), "approved": ("Godkendt", "#1e7d32"), "rejected": ("Afvist", "#8a1c12"),
           "expired": ("Udløbet", "#666"), "blocked_on_recheck": ("Blokeret ved genkontrol", "#8a1c12")}
-MESSAGES = {"approved": "Godkendt og udført.", "rejected": "Afvist.", "csrf": "Siden var forældet. Prøv igen.",
+MESSAGES = {"approved": "Godkendt og udført.",
+            "partial": "Din godkendelse er registreret. En anden godkender skal også godkende, før noget sker.", "rejected": "Afvist.", "csrf": "Siden var forældet. Prøv igen.",
             "denied": "Handlingen blev ikke udført."}
 
 e = html.escape
@@ -119,6 +120,8 @@ class Dashboard:
             result = self.proxy.reject(ticket_id, approver, note[:500])
         if result.get("status") == "executed":
             return "approved"
+        if result.get("code") == "SECOND_APPROVAL_REQUIRED":
+            return "partial"
         if result.get("status") == "rejected":
             return "rejected"
         return "denied:" + str(result.get("code", ""))
@@ -139,7 +142,13 @@ class Dashboard:
             rows = "".join(f"<dt>{e(k)}</dt><dd>{e(v)}</dd>" for k, v in ticket_details(t))
             rows += f"<dt>Anmodet af</dt><dd>{e(t.requested_by)} · {_fmt_time(t.created_at)}</dd>"
             rows += f"<dt>Udløber</dt><dd>{_fmt_time(t.expires_at)}</dd>"
+            need = self.proxy.required_approvals(t)
+            if need > 1:
+                so_far = ", ".join(t.approvals) or "ingen endnu"
+                rows += f"<dt>Fire øjne</dt><dd>Kræver {need} godkendere · godkendt af: {e(so_far)}</dd>"
+            mine = user in t.approvals
             actions = ('<p class="muted">Din egen agent bad om denne handling, så en anden skal godkende den.</p>' if own else
+                       '<p class="muted">Du har godkendt. En anden godkender skal også godkende.</p>' if mine else
                        f'<form method="post" action="/tickets/{e(t.id)}/approve" class="actions">'
                        f'<input type="hidden" name="csrf" value="{e(csrf)}"><button class="ok">Godkend</button></form>'
                        f'<form method="post" action="/tickets/{e(t.id)}/reject" class="actions">'

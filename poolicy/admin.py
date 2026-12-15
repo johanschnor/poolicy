@@ -45,6 +45,8 @@ def _print_ticket(t) -> None:
     print(f"   ordre {t.args.get('order_id')}: {format_dkk(t.args.get('amount_ore', 0))}"
           f"  -> {plan.get('payment_method', '?')} ({plan.get('customer_name', '?')})")
     print(f"   begrundelse: {t.args.get('reason', '')}")
+    if t.approvals:
+        print(f"   godkendt indtil nu af: {', '.join(t.approvals)} (kræver to)")
     print(f"   anmodet af {t.requested_by}, udløber {time.strftime('%Y-%m-%d %H:%M', time.localtime(t.expires_at))}")
 
 
@@ -79,14 +81,26 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("list-tokens")
     p = sub.add_parser("backup", help="sikker kopi af database og audit-log, mens serverne kører")
     p.add_argument("--out", required=True); p.add_argument("--keep", type=int, default=14)
+    sub.add_parser("gen-key", help="ny nøgle til kryptering af databasen (POOLICY_DB_KEY)")
+    sub.add_parser("encrypt-db", help="kryptér alle følsomme felter med den aktuelle nøgle (også efter nøgleskift)")
     p = sub.add_parser("doctor", help="tjek opsætningen til drift")
     p.add_argument("--public-url", action="append", default=[],
                    help="adresser, brugerne bruger (standard: $POOLICY_MCP_URL og $POOLICY_DASHBOARD_URL)")
     a = ap.parse_args(argv)
 
-    proxy, cases = build_proxy(a.db, policy_path=a.policy)
+    if a.cmd == "gen-key":
+        from .crypto import new_key
+        print(new_key())
+        return 0
+    from .crypto import CipherError
+    try:
+        proxy, cases = build_proxy(a.db, policy_path=a.policy)
+    except CipherError as e:
+        raise SystemExit(f"Fejl: {e}") from None
     try:
         return _run(a, proxy, cases)
+    except CipherError as e:
+        raise SystemExit(f"Fejl: {e}") from None
     finally:
         proxy.db.close()
 
@@ -135,7 +149,8 @@ def _run(a, proxy, cases) -> int:
         else:
             result = proxy.reject(a.ticket_id, approver, a.note)
         print(json.dumps(result, ensure_ascii=False, indent=2))
-        return 0 if result.get("status") in ("executed", "rejected") else 1
+        ok = result.get("status") in ("executed", "rejected") or result.get("code") == "SECOND_APPROVAL_REQUIRED"
+        return 0 if ok else 1
     elif a.cmd in ("add-user", "disable-user", "grant", "issue-token", "revoke-tokens", "list-tokens", "grant-role"):
         return _users(a, proxy)
     elif a.cmd == "backup":
@@ -144,6 +159,15 @@ def _run(a, proxy, cases) -> int:
             print("Advarsel: audit-loggen er brudt. Kopien tages alligevel, så den kan undersøges.", file=sys.stderr)
         target = backup(a.db, proxy.audit.path, a.out, keep=a.keep)
         print(f"Backup: {target}")
+    elif a.cmd == "encrypt-db":
+        from .crypto import CipherError, rewrite_all
+        try:
+            n = rewrite_all(proxy.db, proxy.cipher)
+        except CipherError as e:
+            raise SystemExit(f"Fejl: {e}") from None
+        proxy.audit.append("database_encrypted", fields=n, key_id=proxy.cipher.kid)
+        print(f"{n} felter krypteret med nøgle {proxy.cipher.kid}.")
+        print("Ældre backups er stadig ukrypterede eller bruger den gamle nøgle. Slet dem, når en ny backup er taget.")
     elif a.cmd == "doctor":
         import os
         from .ops import doctor

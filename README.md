@@ -1,6 +1,6 @@
 # poolicy
 
-En deterministisk barriere mellem en AI-agent, følsomme data og produktionshandlinger. Kun Python-standardbiblioteket.
+En deterministisk barriere mellem en AI-agent, følsomme data og produktionshandlinger. Kun Python-standardbiblioteket. Kryptering af databasen i drift bruger desuden pakken `cryptography`.
 
 - **[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md):** agentens adfærdskodeks. Hver paragraf peger på den kode, der håndhæver den. Engelsk udgave: [CODE_OF_CONDUCT.en.md](CODE_OF_CONDUCT.en.md).
 - **[policy.json](policy.json):** grænserne som versioneret konfiguration.
@@ -17,7 +17,7 @@ En deterministisk barriere mellem en AI-agent, følsomme data og produktionshand
 - **`poolicy/model_proxy.py`:** proxy foran selve model-API'et, der skjuler persondata i alle prompts. Se nedenfor.
 - **`poolicy/connectors/`:** forbindelser til Shopify, mail (IMAP), SQL-databaser og e-conomic.
 - **`poolicy/admin.py`, `poolicy/slack_approvals.py`, `poolicy/dashboard.py`, `poolicy/sqlite_store.py`:** sager, brugere og godkendelser fra terminalen, Slack eller et web-dashboard, og varig tilstand i SQLite. Se nedenfor.
-- **`deploy/`, `poolicy/ops.py`, `poolicy/serving.py`:** installation på en fælles intern maskine med HTTPS, backup og et tjek af opsætningen. Se "Drift på en fælles intern maskine".
+- **`deploy/`, `poolicy/ops.py`, `poolicy/serving.py`, `poolicy/crypto.py`:** installation på en fælles intern maskine med HTTPS, krypteret database, backup og et tjek af opsætningen. Se "Drift på en fælles intern maskine".
 - **`agent_demo.py`:** loopet kørt med en scriptet model. En rigtig model kobles på ved at implementere `ChatModel`.
 
 ```bash
@@ -80,6 +80,22 @@ python3 -m poolicy.admin --db ~/poolicy-data/poolicy.db approve APR-0001 --by di
 ```
 
 `reject`, `verify-audit` og `--policy` findes også. Godkendelsen evaluerer reglerne igen, og den, der bad om handlingen, kan ikke godkende den.
+
+### Fire øjne
+
+De største handlinger kræver to forskellige godkendere, og ingen af dem må være den, hvis agent bad om handlingen. Det står i `policy.json`:
+
+```json
+"four_eyes": {"refund_above_ore": 1000000, "tools": ["economic_book_draft_invoice"]}
+```
+
+Her kræver refusioner over 10.000 kr. og bogføring i e-conomic to godkendere. Den første godkendelse registreres, men intet sker (`SECOND_APPROVAL_REQUIRED`). Først den anden udfører handlingen, efter at reglerne er tjekket igen. Afviser én, er sagen afvist.
+
+- Samme person kan ikke godkende to gange (`SAME_APPROVER`), heller ikke via både dashboard og terminal.
+- Begge skal have et brugernavn i poolicy. En Slack-bruger tæller kun, hvis den er knyttet til et brugernavn (`--approvers U0123=anna`). Ellers kunne samme person godkende én gang i Slack og én gang i dashboardet (`NAMED_APPROVER_REQUIRED`).
+- Grænsen læses fra den gældende politik ved godkendelsen. Strammer I den, gælder det også sager, der allerede venter.
+- To godkendere, der klikker samtidig i hver sin proces, kan ikke tælle som to første godkendelser.
+- Audit-loggen viser begge godkendere (`approval_recorded` og `approval_executed` med `approvers`).
 
 ### Falske påstande
 
@@ -197,6 +213,7 @@ python3 -m poolicy.dashboard --db ~/poolicy-data/poolicy.db --port 8766
 `poolicy/slack_approvals.py` sender hver sag i køen til en Slack-kanal med knapperne **Godkend** og **Afvis**. Beskeden bliver opdateret, når sagen er afgjort, også hvis den blev afgjort i terminalen eller udløb.
 
 - Kun Slack-brugere på `--approvers`-listen kan godkende. Andre får en privat besked om, at intet er sket.
+- Skriv `U0123ABCD=anna` for at knytte en Slack-bruger til brugeren `anna` i poolicy. Så kan anna ikke godkende sin egen agents handlinger i Slack, og hendes godkendelse tæller som et af de fire øjne.
 - Hvert knaptryk skal være signeret af Slack og højst 5 minutter gammelt. Godkend har en bekræftelsesdialog, og et dobbeltklik udbetaler ikke to gange.
 - Proxyen genkontrollerer reglerne ved godkendelse. Fejler det, står koden i beskeden, og intet bliver udbetalt.
 - Beskeden viser beløb, ordre, kunde-ID og maskeret betalingsmiddel, men ikke kundens navn eller e-mail, fordi Slack er en tredjepart.
@@ -228,7 +245,7 @@ Kanal-ID'et står nederst i kanalens detaljer. Dit bruger-ID finder du i din pro
 
 Poolicy kører på én maskine i virksomhedens eget netværk, og alle medarbejderes AI-agenter forbinder til den via MCP over HTTP med login. Det er stadig lokalt: intet ligger i skyen, og de eksisterende systemer (Shopify, mail, database, e-conomic) bliver, hvor de er. Der er én fælles kø, så kolleger kan godkende i dashboardet eller Slack, og der er én audit-log. Agenterne kan ikke læse databasen, fordi den ligger på en anden maskine.
 
-**Krav:** Linux med systemd (fx Ubuntu 24.04 eller Debian 12) og Python 3.11 eller nyere. Ingen ekstra pakker.
+**Krav:** Linux med systemd (fx Ubuntu 24.04 eller Debian 12) og Python 3.11 eller nyere. Pakken `python3-cryptography` installeres af scriptet.
 
 ```bash
 sudo sh deploy/install.sh
@@ -239,17 +256,17 @@ Scriptet opretter systembrugeren `poolicy` og lægger filerne sådan:
 | Sti | Indhold | Hvem kan læse |
 |---|---|---|
 | `/opt/poolicy` | Koden. Tests og red-team kommer ikke med | Alle; kun root kan ændre |
-| `/etc/poolicy/poolicy.env` | Adresser, HTTPS og hemmeligheder | root og poolicy |
+| `/etc/poolicy/poolicy.env` | Adresser, HTTPS, hemmeligheder og nøglen til databasen | root og poolicy |
 | `/etc/poolicy/poolicy.config.json` | Hvilke systemer poolicy må nå | root og poolicy |
 | `/etc/poolicy/policy.json` | Grænserne. Jeres egen kopi, som opdateringer ikke overskriver | root og poolicy |
-| `/var/lib/poolicy` | Database og audit-log | Kun poolicy |
-| `/var/backups/poolicy` | Daglige kopier, de seneste 14 gemmes | Kun poolicy |
+| `/var/lib/poolicy` | Database (krypteret) og audit-log | Kun poolicy |
+| `/var/backups/poolicy` | Daglige kopier (krypteret), de seneste 14 gemmes | Kun poolicy |
 
 Intet bliver startet første gang. Gør derefter sådan:
 
 1. Udfyld `/etc/poolicy/poolicy.env`: adresser, certifikat og hemmeligheder. Sæt `POOLICY_HOST=0.0.0.0`, når HTTPS virker.
 2. Udfyld `/etc/poolicy/poolicy.config.json` med de forbindelser, I bruger (se [poolicy.config.example.json](poolicy.config.example.json)).
-3. Opret brugere. Mindst to skal kunne godkende, ellers kan ingen godkende det, den ene selv har bedt om:
+3. Opret brugere. Mindst to skal kunne godkende, fordi store refusioner og bogføring kræver to (se "Fire øjne"). Tre er bedre, hvis godkenderne selv bruger agenter:
 
    ```bash
    sudo poolicy-admin add-user anna
@@ -271,6 +288,15 @@ Intet bliver startet første gang. Gør derefter sådan:
 Kør `sudo sh deploy/install.sh` igen for at opdatere koden. Data, opsætning og hemmeligheder bliver ikke rørt, og kørende tjenester bliver genstartet.
 
 **HTTPS:** Serverne kan selv køre HTTPS med `POOLICY_TLS_CERT` og `POOLICY_TLS_KEY`, fx med et certifikat fra virksomhedens egen CA. Der skal ikke installeres andet. En reverse proxy foran kan også bruges. Uden HTTPS kan logins og tokens aflyttes på netværket, og `doctor` melder fejl.
+
+**Kryptering:** Kundenavne, mails, betalingsmidler, kundebeskeder og alt indhold i godkendelseskøen er krypteret i databasen med AES-256-GCM. Det gælder også backupperne. Id'er, beløb og status er ikke krypteret, så grænser og opslag virker. Audit-loggen er heller ikke krypteret, fordi den kun indeholder tokens og ikke de rigtige værdier.
+
+- `install.sh` laver nøglen (`POOLICY_DB_KEY`) i `/etc/poolicy/poolicy.env` og installerer `python3-cryptography`. Det er den eneste pakke, poolicy bruger, og kun til krypteringen.
+- **Gem en kopi af nøglen uden for maskinen**, fx i en password-manager. Uden nøglen kan hverken databasen eller backupperne læses.
+- En database fra før krypteringen bliver krypteret, når `install.sh` køres igen. Derefter er ældre backups stadig ukrypterede, så slet dem, når en ny backup er taget.
+- Hvert felt er bundet til sin tabel og kolonne. En værdi, der er flyttet eller ændret, bliver opdaget, og en tjeneste uden nøgle nægter at starte.
+- **Skift nøgle:** Læg den gamle nøgle i `POOLICY_DB_OLD_KEYS` og en ny fra `sudo poolicy-admin gen-key` i `POOLICY_DB_KEY`. Kør `sudo poolicy-admin encrypt-db`, genstart tjenesterne, og fjern den gamle nøgle.
+- Krypteringen beskytter mod en stjålet disk eller backup, men ikke mod en, der har root på den kørende maskine.
 
 **Tjenesterne** kører som brugeren `poolicy` med systemd-hærdning: skrivebeskyttet system, ingen adgang til hjemmemapper og ingen ekstra rettigheder. De genstarter selv ved fejl. `/healthz` på port 8765 og 8766 svarer `ok`, så længe databasen svarer, og kan bruges af jeres overvågning.
 

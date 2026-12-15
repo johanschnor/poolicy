@@ -76,6 +76,22 @@ def doctor(proxy, db_path: str | Path, audit_path: str | Path, public_urls: list
         if proxy.audit.verify() else "Audit-loggen er BRUDT. Gem en kopi og undersøg den, før du gør andet.")
     add(True, f"Politik {proxy.policy.version}: {len(proxy.policy.tools)} værktøjer slået til")
 
+    from .crypto import status
+    cipher = getattr(proxy, "cipher", None)
+    if cipher is None or not cipher.enabled:
+        add(False, "Databasen er ikke krypteret. Sæt POOLICY_DB_KEY (lav en med: admin gen-key), "
+                   "og kør derefter: admin encrypt-db")
+    else:
+        st = status(proxy.db, cipher)
+        add(True, f"Databasen krypteres med nøgle {cipher.kid}. Gem en kopi af nøglen uden for maskinen.")
+        if st["plain"]:
+            add(False, f"{st['plain']} felter er ikke krypteret endnu. Kør: admin encrypt-db")
+        if st["old_key"]:
+            add(False, f"{st['old_key']} felter bruger en gammel nøgle. Kør: admin encrypt-db")
+    env_file = Path("/etc/poolicy/poolicy.env")
+    if env_file.exists() and env_file.stat().st_mode & stat.S_IRWXO:
+        add(False, f"{env_file} med hemmeligheder kan læses af alle. Kør: chmod 640 {env_file}")
+
     try:
         cfg = load_config(db_path)
     except Exception as e:
@@ -100,8 +116,13 @@ def doctor(proxy, db_path: str | Path, audit_path: str | Path, public_urls: list
     add(bool(users), f"{len(users)} aktive brugere" if users else "Ingen brugere. Opret med: admin add-user NAVN")
     add(bool(approvers), f"Kan godkende i dashboardet: {', '.join(approvers)}" if approvers else
         "Ingen kan godkende i dashboardet. Kør: admin grant-role NAVN approver")
+    four_eyes = proxy.policy.four_eyes_refund_above_ore is not None or proxy.policy.four_eyes_tools
     if len(approvers) == 1:
-        add(False, "Kun én kan godkende. Ingen kan godkende sager, som den person selv har bedt om.")
+        add(False, "Kun én kan godkende. Ingen kan godkende sager, som den person selv har bedt om"
+                   + (", og sager, der kræver to godkendere, kan aldrig godkendes." if four_eyes else "."))
+    elif four_eyes and len(approvers) == 2:
+        add(True, "To kan godkende. Sager, som en af dem selv har bedt om og som kræver to godkendere, "
+                  "kan ikke godkendes. Overvej en tredje.")
     for url in public_urls:
         add(url.startswith("https://"), f"{url} bruger HTTPS" if url.startswith("https://")
             else f"{url} bruger ikke HTTPS. Logins og tokens kan aflyttes på netværket.")

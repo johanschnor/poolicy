@@ -125,21 +125,20 @@ def ticket_blocks(t: Ticket, note: str = "") -> list[dict[str, Any]]:
             {"type": "button", "action_id": "reject", "style": "danger", "value": t.id,
              "text": {"type": "plain_text", "text": "Afvis"}},
         ]})
-    status = STATUS_TEXT.get(t.status, t.status)
-    if t.decided_by:
-        who = t.decided_by.removeprefix("slack:")
-        status += f" af <@{who}>" if t.decided_by.startswith("slack:") else f" af {_esc(who)}"
-    if note:
-        status += f" · {_esc(note)}"
-    blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": status}]})
+    blocks.append(_status_block(t, note))
     return blocks
+
+
+def _who(ids: list[str]) -> str:
+    return " og ".join(f"<@{i.removeprefix('slack:')}>" if i.startswith("slack:") else _esc(i) for i in ids)
 
 
 def _status_block(t: Ticket, note: str) -> dict[str, Any]:
     status = STATUS_TEXT.get(t.status, t.status)
     if t.decided_by:
-        who = t.decided_by.removeprefix("slack:")
-        status += f" af <@{who}>" if t.decided_by.startswith("slack:") else f" af {_esc(who)}"
+        status += " af " + _who(t.decided_by.split(", "))
+    elif t.approvals:
+        status += " · godkendt af " + _who(t.approvals) + ", mangler én godkender til"
     if note:
         status += f" · {_esc(note)}"
     return {"type": "context", "elements": [{"type": "mrkdwn", "text": status}]}
@@ -176,7 +175,11 @@ class SlackApprovals:
     def __init__(self, proxy, cases, api: SlackApi, *, channel: str, approvers: set[str], signing_secret: str,
                  clock: Callable[[], float] = time.time):
         self.proxy, self.cases, self.api = proxy, cases, api
-        self.channel, self.approvers, self.secret, self.clock = channel, set(approvers), signing_secret, clock
+        # Slack-ID -> brugernavn i poolicy (eller None). Med et brugernavn gælder godkendelsen som den
+        # bruger: man kan ikke godkende sin egen agents handling, og den tæller som et navngivet øje.
+        self.approvers: dict[str, str | None] = (dict(approvers) if isinstance(approvers, dict)
+                                                 else {a: None for a in approvers})
+        self.channel, self.secret, self.clock = channel, signing_secret, clock
         self.db = proxy.db
         self.db.execute("CREATE TABLE IF NOT EXISTS slack_messages (ticket_id TEXT PRIMARY KEY, channel TEXT, "
                         "ts TEXT, shown_status TEXT)")
@@ -231,7 +234,7 @@ class SlackApprovals:
                 "text": "Du er ikke på listen over godkendere. Intet er sket."})
             return 200, ""
 
-        approver = Approver(f"slack:{user}", "human")
+        approver = Approver(self.approvers[user] or f"slack:{user}", "human")
         ticket = self.proxy.queue.get(ticket_id)
         if ticket is None:
             return 200, ""
@@ -240,7 +243,9 @@ class SlackApprovals:
         else:
             result = self.proxy.reject(ticket_id, approver, "afvist i Slack")
 
-        note = "" if result.get("status") in ("executed", "rejected") else f"{result.get('code')}: {result.get('message')}"
+        note = ("" if result.get("status") in ("executed", "rejected") else
+                result.get("message", "") if result.get("code") == "SECOND_APPROVAL_REQUIRED" else
+                f"{result.get('code')}: {result.get('message')}")
         msg = self.db.execute("SELECT * FROM slack_messages WHERE ticket_id=?", (ticket_id,)).fetchone()
         channel = msg["channel"] if msg else payload.get("channel", {}).get("id", self.channel)
         ts = msg["ts"] if msg else payload.get("container", {}).get("message_ts", "")
@@ -292,7 +297,9 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="poolicy: godkendelser i Slack")
     ap.add_argument("--db", required=True)
     ap.add_argument("--channel", required=True, help="Kanal-ID, fx C0123ABCD")
-    ap.add_argument("--approvers", required=True, nargs="+", help="Slack-bruger-ID'er, der må godkende")
+    ap.add_argument("--approvers", required=True, nargs="+",
+                    help="Slack-bruger-ID'er, der må godkende. Skriv U0123=anna for at knytte ID'et til "
+                         "brugeren anna i poolicy; det kræves for sager med fire øjne")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=3000)
     ap.add_argument("--policy")
@@ -302,7 +309,7 @@ def main(argv: list[str] | None = None) -> int:
     if not token or not secret:
         raise SystemExit("Sæt SLACK_BOT_TOKEN og SLACK_SIGNING_SECRET i denne terminal først.")
     proxy, cases = build_proxy(a.db, policy_path=a.policy)
-    app = SlackApprovals(proxy, cases, SlackApi(token), channel=a.channel, approvers=set(a.approvers),
+    app = SlackApprovals(proxy, cases, SlackApi(token), channel=a.channel, approvers=dict((x.split("=", 1) + [None])[:2] for x in a.approvers),
                          signing_secret=secret)
     try:
         serve(app, a.host, a.port, tls=(a.tls_cert, a.tls_key))

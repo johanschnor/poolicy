@@ -22,6 +22,9 @@ class Policy:
     forbidden_argument_keys: frozenset
     detect_names: bool = True          # navne i fritekst (names.py); slå kun fra med god grund
     detect_prose: bool = True          # adresser og helbredsord i fritekst (sensitive.py)
+    # Fire øjne: to forskellige navngivne mennesker skal godkende (ud over den, der bad om det).
+    four_eyes_refund_above_ore: int | None = None
+    four_eyes_tools: frozenset = frozenset()
 
 
 def load_policy(path: str | Path = DEFAULT_POLICY_PATH) -> Policy:
@@ -38,6 +41,9 @@ def load_policy(path: str | Path = DEFAULT_POLICY_PATH) -> Policy:
         forbidden_argument_keys=frozenset(k.lower() for k in raw["forbidden_argument_keys"]),
         detect_names=bool(raw.get("redaction", {}).get("free_text_names", True)),
         detect_prose=bool(raw.get("redaction", {}).get("free_text_health_and_addresses", True)),
+        four_eyes_refund_above_ore=(None if raw.get("four_eyes", {}).get("refund_above_ore") is None
+                                    else int(raw["four_eyes"]["refund_above_ore"])),
+        four_eyes_tools=frozenset(raw.get("four_eyes", {}).get("tools", [])),
     )
 
 
