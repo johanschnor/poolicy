@@ -1,0 +1,47 @@
+{
+  "name": "poolicy",
+  "version": "0.1.0",
+  "description": "A deterministic barrier between AI agents and sensitive data: hide CPR numbers, cards, names, addresses and health terms before text reaches the model, put them back afterwards, and keep a tamper-evident log. The JavaScript core of poolicy.",
+  "type": "module",
+  "main": "src/index.js",
+  "exports": {
+    ".": "./src/index.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src/",
+    "policy.json",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "sync": "node -e \"require('fs').copyFileSync('../poolicy/policy.json','policy.json')\"",
+    "prepublishOnly": "node -e \"require('fs').copyFileSync('../LICENSE','LICENSE')\" && npm test"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": [
+    "pii",
+    "redaction",
+    "gdpr",
+    "cpr",
+    "privacy",
+    "llm",
+    "ai-agents",
+    "mcp",
+    "guardrails",
+    "audit-log",
+    "danish"
+  ],
+  "license": "MIT",
+  "author": "johanschnor",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/johanschnor/poolicy.git",
+    "directory": "js"
+  },
+  "homepage": "https://github.com/johanschnor/poolicy/tree/main/js#readme",
+  "bugs": "https://github.com/johanschnor/poolicy/issues"
+}
