@@ -24,6 +24,18 @@ A deterministic barrier between an AI agent, sensitive data and production actio
 - **`deploy/`, `poolicy/ops.py`, `poolicy/serving.py`, `poolicy/crypto.py`:** installation on a shared internal machine with HTTPS, an encrypted database, backups and a setup check. See "Running on a shared internal machine".
 - **`agent_demo.py`:** the loop run with a scripted model. A real model is plugged in by implementing `ChatModel`.
 
+## Money: the agent prepares, a human pays
+
+poolicy never lets an AI agent pay bills, transfer money or choose who receives money.
+
+- **No payment tools.** No connector can pay a bill, make a transfer or send money to an account. The accounting connectors only read, or prepare something a human finishes: e-conomic can book a draft invoice after two people have approved it, and Billy is read-only.
+- **The agent cannot name a recipient.** Fields like `recipient`, `payee`, `account`, `iban`, `card` and `bank` are rejected in every tool call (`forbidden_argument_keys` in [policy.json](poolicy/policy.json)).
+- **The one exception is a refund to the customer's own payment.** `issue_refund` (Shopify) sends money back to the payment the order was paid with, and nowhere else. It is limited to the case's orders and to the amount paid.
+- **Small refunds can be automatic.** By default, refunds up to DKK 2,500 each and DKK 20,000 a day in total run without a human. Above that, a human approves, and above DKK 10,000 two different people must approve. Set `refund.auto_approve_limit_ore` to `0` in your copy of `policy.json` if every refund should wait for a human.
+- **Everything is logged.** Every proposal, approval, rejection and execution is written to the hash-chained audit log.
+
+What the agent can do is find and prepare: show what is unpaid, draft a reply, queue an action for approval. Paying stays with a person, in the bank or the accounting system.
+
 ## Install
 
 ```bash
