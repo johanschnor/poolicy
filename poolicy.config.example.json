@@ -36,5 +36,9 @@
   "economic": {
     "app_secret_env": "ECONOMIC_APP_SECRET",
     "grant_env": "ECONOMIC_GRANT_TOKEN"
+  },
+
+  "billy": {
+    "token_env": "BILLY_ACCESS_TOKEN"
   }
 }

@@ -1,5 +1,5 @@
 {
-  "version": "2026-12-14d",
+  "version": "2026-12-19a",
   "tools": {
     "lookup_order": {
       "kind": "read"
@@ -35,6 +35,15 @@
     "economic_book_draft_invoice": {
       "kind": "write",
       "approval": "always"
+    },
+    "billy_get_contact": {
+      "kind": "read"
+    },
+    "billy_list_invoices": {
+      "kind": "read"
+    },
+    "billy_get_invoice": {
+      "kind": "read"
     }
   },
   "refund": {

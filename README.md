@@ -19,7 +19,7 @@ A deterministic barrier between an AI agent, sensitive data and production actio
 - **`poolicy/claims.py`, `poolicy/claim_hook.py`:** catch replies and drafts that claim a refund, booking or sent mail that did not happen.
 - **`poolicy/sensitive.py`:** addresses and health information in free text. Turn it off with `redaction.free_text_health_and_addresses` in `policy.json`.
 - **`poolicy/model_proxy.py`:** a proxy in front of the model API itself that hides personal data in every prompt. See below.
-- **`poolicy/connectors/`:** connectors to Shopify, mail (IMAP), SQL databases and e-conomic.
+- **`poolicy/connectors/`:** connectors to Shopify, mail (IMAP), SQL databases, e-conomic and Billy.
 - **`poolicy/admin.py`, `poolicy/slack_approvals.py`, `poolicy/dashboard.py`, `poolicy/sqlite_store.py`:** cases, users and approvals from the terminal, Slack or a web dashboard, and durable state in SQLite. See below.
 - **`deploy/`, `poolicy/ops.py`, `poolicy/serving.py`, `poolicy/crypto.py`:** installation on a shared internal machine with HTTPS, an encrypted database, backups and a setup check. See "Running on a shared internal machine".
 - **`agent_demo.py`:** the loop run with a scripted model. A real model is plugged in by implementing `ChatModel`.
@@ -185,18 +185,19 @@ Poolicy can be connected to more systems than the order example. All connectors 
 | **Mail (IMAP)** | `list_mails`, `read_mail`, `draft_reply` | `mail_folder` | Replies are only saved as drafts and always go to the original sender. The draft may only contain personal data from the mail being answered (`FOREIGN_DATA`) |
 | **SQL** | `describe_tables`, `query_table` | `sql_customer` (or your own key) | No raw SQL. Columns are `plain`, a placeholder (`NAME`, `EMAIL` …) or `deny`. Read-only |
 | **e-conomic** | `economic_get_customer`, `economic_list_invoices`, `economic_get_invoice`, `economic_book_draft_invoice` | `economic_customer` | Booking cannot be undone and always needs approval |
+| **Billy** | `billy_get_contact`, `billy_list_invoices`, `billy_get_invoice` | `billy_contact` | Read-only. Lists unpaid, overdue or paid invoices with days overdue. Billy ignores unknown filters, so every result is checked again against the case |
 
 **Setup:**
 
 1. Copy [poolicy.config.example.json](poolicy.config.example.json) to `~/poolicy-data/poolicy.config.json`, next to the database. Keep only the connectors you use.
-2. Set the secrets as environment variables in the terminal that starts poolicy, e.g. `SHOPIFY_ADMIN_TOKEN`, `IMAP_PASSWORD` and `ECONOMIC_GRANT_TOKEN`. They are never written in the file.
+2. Set the secrets as environment variables in the terminal that starts poolicy, e.g. `SHOPIFY_ADMIN_TOKEN`, `IMAP_PASSWORD`, `ECONOMIC_GRANT_TOKEN` and `BILLY_ACCESS_TOKEN`. They are never written in the file.
 3. Open a case with its limits:
 
 ```bash
 python3 -m poolicy.admin --db ~/poolicy-data/poolicy.db open-case MAIL-1 --customer - --scope mail_folder=INBOX --scope economic_customer=1
 ```
 
-e-conomic's public demo agreement (both keys `demo`) can be used to try the read tools without an account.
+e-conomic's public demo agreement (both keys `demo`) can be used to try the read tools without an account. For Billy, create an access token in Billy under Settings → Access tokens and open the case with `--scope billy_contact=<contact id>`. The token can also write in Billy, so it stays with poolicy and is never given to the agent.
 
 All connectors reject fields that are not in the tool's schema (`UNKNOWN_FIELD`), so e.g. `"approved": true` cannot be smuggled in. Numbers sent as text (`"5"`) are treated as the number 5, so the same action cannot be queued twice.
 
@@ -256,7 +257,7 @@ The channel ID is at the bottom of the channel's details. You find your user ID 
 
 ## Running on a shared internal machine
 
-Poolicy runs on one machine in the company's own network, and every employee's AI agent connects to it via MCP over HTTP with login. It is still local: nothing is in the cloud, and the existing systems (Shopify, mail, database, e-conomic) stay where they are. There is one shared queue, so colleagues can approve in the dashboard or Slack, and there is one audit log. The agents cannot read the database, because it is on another machine.
+Poolicy runs on one machine in the company's own network, and every employee's AI agent connects to it via MCP over HTTP with login. It is still local: nothing is in the cloud, and the existing systems (Shopify, mail, database, e-conomic, Billy) stay where they are. There is one shared queue, so colleagues can approve in the dashboard or Slack, and there is one audit log. The agents cannot read the database, because it is on another machine.
 
 **Requirements:** Linux with systemd (e.g. Ubuntu 24.04 or Debian 12) and Python 3.11 or newer. The script installs the `python3-cryptography` package.
 

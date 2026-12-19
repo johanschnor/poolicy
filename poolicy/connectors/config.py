@@ -56,6 +56,9 @@ def load_config(db_path, config_path=None) -> Config:
         elif name == "economic":
             from .economic import EconomicConnector
             connectors.append(EconomicConnector.from_config(conf))
+        elif name == "billy":
+            from .billy import BillyConnector
+            connectors.append(BillyConnector.from_config(conf))
         else:
             raise ValueError(f"Unknown connector in {path}: {name}")
     return Config(path, tuple(connectors), shopify, raw)
