@@ -1,5 +1,5 @@
 {
-  "version": "2026-12-19a",
+  "version": "2026-12-19b",
   "tools": {
     "lookup_order": {
       "kind": "read"
@@ -44,6 +44,14 @@
     },
     "billy_get_invoice": {
       "kind": "read"
+    },
+    "list_overdue_invoices": {
+      "kind": "read"
+    },
+    "draft_payment_reminder": {
+      "kind": "write",
+      "approval": "never",
+      "max_per_case": 50
     }
   },
   "refund": {
