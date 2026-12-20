@@ -134,7 +134,8 @@ class BillyConnector(Connector):
             persons = self._persons(case, cid)
             primary = next((p for p in persons if p.get("isPrimary")), persons[0] if persons else {})
             return {"contact": {
-                "contact_id": cid, "name": c.get("name"), "email": primary.get("email"),
+                "contact_id": cid, "name": c.get("name"), "contact_person": primary.get("name"),
+                "email": primary.get("email"),
                 "street": c.get("street"), "zipcode": c.get("zipcodeText"), "city": c.get("cityText"),
                 "country": c.get("countryId"), "cvr": c.get("registrationNo"),
                 "is_customer": c.get("isCustomer"), "is_supplier": c.get("isSupplier")}}

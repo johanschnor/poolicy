@@ -35,7 +35,7 @@ poolicy never lets an AI agent pay bills, transfer money or choose who receives 
 - **Small refunds can be automatic.** By default, refunds up to DKK 2,500 each and DKK 20,000 a day in total run without a human. Above that, a human approves, and above DKK 10,000 two different people must approve. Set `refund.auto_approve_limit_ore` to `0` in your copy of `policy.json` if every refund should wait for a human.
 - **Everything is logged.** Every proposal, approval, rejection and execution is written to the hash-chained audit log.
 
-What the agent can do is find and prepare: show what is unpaid, draft a reply, queue an action for approval. Paying stays with a person, in the bank or the accounting system.
+What the agent can do is find and prepare: show what is unpaid, draft a reply or a payment reminder, queue an action for approval. Paying stays with a person, in the bank or the accounting system.
 
 ## Install
 
@@ -199,6 +199,7 @@ Poolicy can be connected to more systems than the order example. All connectors 
 | **SQL** | `describe_tables`, `query_table` | `sql_customer` (or your own key) | No raw SQL. Columns are `plain`, a placeholder (`NAME`, `EMAIL` …) or `deny`. Read-only |
 | **e-conomic** | `economic_get_customer`, `economic_list_invoices`, `economic_get_invoice`, `economic_book_draft_invoice` | `economic_customer` | Booking cannot be undone and always needs approval |
 | **Billy** | `billy_get_contact`, `billy_list_invoices`, `billy_get_invoice` | `billy_contact` | Read-only. Lists unpaid, overdue or paid invoices with days overdue. Billy ignores unknown filters, so every result is checked again against the case |
+| **Payment reminders** | `list_overdue_invoices`, `draft_payment_reminder` | `billy_contact` or `economic_customer` | Saved as drafts, never sent. See "Payment reminders" below |
 
 **Setup:**
 
@@ -211,6 +212,20 @@ python3 -m poolicy.admin --db ~/poolicy-data/poolicy.db open-case MAIL-1 --custo
 ```
 
 e-conomic's public demo agreement (both keys `demo`) can be used to try the read tools without an account. For Billy, create an access token in Billy under Settings → Access tokens and open the case with `--scope billy_contact=<contact id>`. The token can also write in Billy, so it stays with poolicy and is never given to the agent.
+
+**Payment reminders:** the agent drafts reminders for overdue invoices from Billy or e-conomic. Needs the mail connector and the source connector in the config file, plus a `reminders` block (see the example config).
+
+- **Drafts only.** The reminder is saved in the mail connector's drafts folder. A human reads and sends it.
+- **The system sets the facts.** The recipient is the customer's e-mail in the accounting system. Invoice number, amount due, due date, days overdue and your own payment details (`payment_details`) are added in a fixed block under the agent's text. The agent's text may not contain amounts, numbers of 3 or more digits, e-mail addresses, links, or personal data from other customers (`TEXT_NOT_ALLOWED`, `FOREIGN_DATA`).
+- **The system sets the level.** Reminder 1, 2 and 3 follow each other with at least `days_between_reminders` days (default 10), only when the invoice is at least `min_days_overdue` days overdue (default 3), and each level only once per invoice. After the last level a human takes over (`MAX_LEVEL_REACHED`). The history is kept in `reminders.history.sqlite3` next to the config file. It holds invoice numbers and dates, no names.
+- **No reminder fees.** The rules for fees depend on the customer and the country, so poolicy does not add them.
+- **One case per run.** `open-reminder-case` opens a case with every customer that has an invoice overdue enough. Leave customers out with `--exclude`:
+
+```bash
+poolicy-admin --db ~/poolicy-data/poolicy.db open-reminder-case REMIND-1 --exclude c-123
+```
+
+A reminder case allows up to 50 drafts (`max_per_case` on the tool in `policy.json`). Other write tools keep the shared cap per case.
 
 All connectors reject fields that are not in the tool's schema (`UNKNOWN_FIELD`), so e.g. `"approved": true` cannot be smuggled in. Numbers sent as text (`"5"`) are treated as the number 5, so the same action cannot be queued twice.
 

@@ -59,6 +59,12 @@ def load_config(db_path, config_path=None) -> Config:
         elif name == "billy":
             from .billy import BillyConnector
             connectors.append(BillyConnector.from_config(conf))
+        elif name == "reminders":
+            continue          # built last: it uses the mail connector and its source connector
         else:
             raise ValueError(f"Unknown connector in {path}: {name}")
+    rem = raw.get("reminders")
+    if isinstance(rem, dict) and rem.get("enabled") is not False:
+        from .reminders import ReminderConnector
+        connectors.append(ReminderConnector.from_config(rem, connectors, base=path.parent))
     return Config(path, tuple(connectors), shopify, raw)

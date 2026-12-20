@@ -40,5 +40,14 @@
 
   "billy": {
     "token_env": "BILLY_ACCESS_TOKEN"
+  },
+
+  "reminders": {
+    "_comment": "Payment reminders saved as drafts in the mail connector's drafts folder. source is billy or economic. The payment details are written by you and added under every reminder.",
+    "source": "billy",
+    "payment_details": "Please pay to reg. no. 0000, account no. 0000000000, and write the invoice number.",
+    "min_days_overdue": 3,
+    "days_between_reminders": 10,
+    "max_level": 3
   }
 }

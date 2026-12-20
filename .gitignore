@@ -30,3 +30,6 @@ poolicy/testing.py
 dist/
 build/
 *.egg-info/
+
+# Reminder history (created next to the config file)
+*.history.sqlite3

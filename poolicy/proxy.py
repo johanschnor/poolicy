@@ -321,7 +321,9 @@ class GuardrailProxy:
                             + " Fix the text so it matches the facts.", plan)
         if human_approved:
             return Decision("allow", "APPROVED_BY_HUMAN", "Approved by a human.", plan)
-        if case.write_actions >= self.policy.max_write_actions_per_case:
+        # A tool may set its own cap per case (e.g. one reminder per overdue invoice); otherwise the shared one.
+        cap = int(self.policy.tools.get(tool, {}).get("max_per_case", self.policy.max_write_actions_per_case))
+        if case.write_actions >= cap:
             return Decision("block", "RATE_LIMITED", "The limit for write actions in this case has been reached.", plan)
         if self.policy.tools.get(tool, {}).get("approval") == "always":
             return Decision("needs_approval", "HUMAN_APPROVAL_REQUIRED",

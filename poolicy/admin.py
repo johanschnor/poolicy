@@ -62,6 +62,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--orders", nargs="*", default=[]); p.add_argument("--message", default="")
     p.add_argument("--scope", action="append", default=[], metavar="KEY=VALUE",
                    help="the case's limits for connectors, e.g. mail_folder=INBOX or economic_customer=1001")
+    p = sub.add_parser("open-reminder-case", help="open a case with every customer that has an overdue invoice")
+    p.add_argument("case_id"); p.add_argument("--exclude", action="append", default=[], metavar="CUSTOMER",
+                                              help="leave this customer out (repeatable)")
+    p.add_argument("--message", default="Draft payment reminders for the overdue invoices.")
     sub.add_parser("pending")
     for name in ("approve", "reject"):
         p = sub.add_parser(name); p.add_argument("ticket_id"); p.add_argument("--by", required=True)
@@ -133,6 +137,19 @@ def _run(a, proxy, cases) -> int:
             scopes.setdefault(k, []).append(v)
         cases.create(a.case_id, a.customer, a.orders, a.message, scopes)
         print(f"Case {a.case_id} created. Start the agent with --case {a.case_id}.")
+    elif a.cmd == "open-reminder-case":
+        found = [c for c, _ in proxy._connector_tools.values() if c.name == "reminders"]
+        if not found:
+            raise SystemExit("The reminders connector is not set up in the config file.")
+        rem = found[0]
+        customers = [c for c in rem.customers_with_overdue() if c not in set(a.exclude)]
+        if not customers:
+            print("No customers have invoices that are overdue enough. No case created.")
+            return 0
+        cases.create(a.case_id, "-", [], a.message, {rem.scope_key: customers})
+        print(f"Case {a.case_id} created with {len(customers)} customer(s) ({rem.scope_key}): {', '.join(customers)}.")
+        print("Remove a customer with --exclude when opening the case. Start the agent with "
+              f"--case {a.case_id}. Reminders are only saved as drafts.")
     elif a.cmd == "pending":
         tickets = proxy.queue.pending(proxy.clock())
         print("Nothing is waiting." if not tickets else f"{len(tickets)} ticket(s) waiting:")
