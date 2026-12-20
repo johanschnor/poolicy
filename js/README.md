@@ -62,18 +62,11 @@ Log tokens and counts, never the raw values. The format is the same as the Pytho
 
 ## Same rules as the Python package
 
-The JavaScript core is a port of the Python modules `redaction`, `names`, `sensitive`, `audit`, `taint`, `policy`, `guardrail` and `claims`. Both are tested against the same cases in [`testdata/vectors.json`](../testdata/vectors.json), written from the Python code by `scripts/make_vectors.py`. JavaScript's `\b` and `\w` only know ASCII, so the patterns are translated to treat æ, ø, å and other letters like Python does (`src/pyre.js`).
+The JavaScript core is a port of the Python modules `redaction`, `names`, `sensitive`, `audit`, `taint`, `policy`, `guardrail` and `claims`. Both are tested against the same cases, written from the Python code. JavaScript's `\b` and `\w` only know ASCII, so the patterns are translated to treat æ, ø, å and other letters like Python does (`src/pyre.js`).
 
 One difference: JavaScript has no separate float type, so an amount of `500.0` is the integer `500` and passes the integer check in `evaluateRefund`. `500.5` is refused in both.
 
 The proxy, the MCP servers, approvals in Slack and the web dashboard are in the Python package.
-
-## Tests
-
-```bash
-npm test                              # JavaScript, including the shared cases
-python3 ../scripts/make_vectors.py --check  # Python against the same cases
-```
 
 ## Licence
 

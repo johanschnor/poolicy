@@ -23,7 +23,7 @@ A deterministic barrier between an AI agent, sensitive data and production actio
 - **`poolicy/admin.py`, `poolicy/slack_approvals.py`, `poolicy/dashboard.py`, `poolicy/sqlite_store.py`:** cases, users and approvals from the terminal, Slack or a web dashboard, and durable state in SQLite. See below.
 - **`deploy/`, `poolicy/ops.py`, `poolicy/serving.py`, `poolicy/crypto.py`:** installation on a shared internal machine with HTTPS, an encrypted database, backups and a setup check. See "Running on a shared internal machine".
 - **`agent_demo.py`:** the loop run with a scripted model. A real model is plugged in by implementing `ChatModel`.
-- **[`js/`](js/):** the core in JavaScript for Node.js (`npm install poolicy`): redaction, names, addresses and health, the audit log, suspicious input, false claims and the refund rules. Tested against the same cases as the Python package ([`testdata/vectors.json`](testdata/vectors.json)). Used in [Cashfloow](https://github.com/johanschnor/cashfloow) to keep private customers' data out of what Claude sees.
+- **[`js/`](js/):** the core in JavaScript for Node.js (`npm install poolicy`): redaction, names, addresses and health, the audit log, suspicious input, false claims and the refund rules. Tested against the same cases as the Python package. Used in [Cashfloow](https://github.com/johanschnor/cashfloow) to keep private customers' data out of what Claude sees.
 
 ## Money: the agent prepares, a human pays
 

@@ -33,3 +33,8 @@ build/
 
 # Reminder history (created next to the config file)
 *.history.sqlite3
+
+# Shared test cases for the Python and JavaScript cores (local only)
+testdata/
+scripts/make_vectors.py
+js/test/
