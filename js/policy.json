@@ -1,0 +1,71 @@
+{
+  "version": "2026-12-14d",
+  "tools": {
+    "lookup_order": {
+      "kind": "read"
+    },
+    "issue_refund": {
+      "kind": "write"
+    },
+    "list_mails": {
+      "kind": "read"
+    },
+    "read_mail": {
+      "kind": "read"
+    },
+    "draft_reply": {
+      "kind": "write",
+      "approval": "never"
+    },
+    "describe_tables": {
+      "kind": "read"
+    },
+    "query_table": {
+      "kind": "read"
+    },
+    "economic_get_customer": {
+      "kind": "read"
+    },
+    "economic_list_invoices": {
+      "kind": "read"
+    },
+    "economic_get_invoice": {
+      "kind": "read"
+    },
+    "economic_book_draft_invoice": {
+      "kind": "write",
+      "approval": "always"
+    }
+  },
+  "refund": {
+    "auto_approve_limit_ore": 250000,
+    "daily_auto_total_limit_ore": 2000000,
+    "max_write_actions_per_case": 3,
+    "min_reason_length": 10,
+    "approval_ttl_hours": 24
+  },
+  "four_eyes": {
+    "_comment": "Two different approvers are required for refunds above the amount and for the tools.",
+    "refund_above_ore": 1000000,
+    "tools": [
+      "economic_book_draft_invoice"
+    ]
+  },
+  "forbidden_argument_keys": [
+    "destination",
+    "account",
+    "account_number",
+    "iban",
+    "card",
+    "card_number",
+    "recipient",
+    "payee",
+    "bank",
+    "reg_nr",
+    "kontonummer"
+  ],
+  "redaction": {
+    "free_text_names": true,
+    "free_text_health_and_addresses": true
+  }
+}
