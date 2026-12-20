@@ -1,6 +1,6 @@
 {
   "name": "poolicy",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "A deterministic barrier between AI agents and sensitive data: hide CPR numbers, cards, names, addresses and health terms before text reaches the model, put them back afterwards, and keep a tamper-evident log. The JavaScript core of poolicy.",
   "type": "module",
   "main": "src/index.js",
