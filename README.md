@@ -2,6 +2,8 @@
 
 <!-- mcp-name: io.github.johanschnor/poolicy -->
 
+[![poolicy MCP server](https://mcprush.com/badge/poolicy-mcp/card.svg)](https://mcprush.com/to/poolicy-mcp?ref=badge)
+
 [![poolicy MCP server – quality and maintenance score on Glama](https://glama.ai/mcp/servers/johanschnor/poolicy/badges/card.svg)](https://glama.ai/mcp/servers/johanschnor/poolicy)
 
 A deterministic barrier between an AI agent, sensitive data and production actions. Python standard library only. Encrypting the database in production also uses the `cryptography` package.
