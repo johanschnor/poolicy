@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "poolicy"
-version = "0.1.0"
+version = "0.2.0"
 description = "A deterministic barrier between AI agents, sensitive data and production actions (MCP server)."
 readme = "README.md"
 license = "MIT"
